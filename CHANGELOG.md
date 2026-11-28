@@ -4,6 +4,43 @@ Notable changes to FlareID. This project follows [semantic
 versioning](https://semver.org/) from v1.0.0 onward; until then, minor versions
 may break things.
 
+## [4.17.0] - 2026-11-28
+
+Installing into any account, from the button or a terminal.
+
+### Added
+- **Interactive installer** (`npm run deploy:cli`). It checks Node and
+  wrangler, signs you in (browser or API token) and picks the account. It asks
+  for the Worker name, product name, and a custom domain or workers.dev, then
+  a bootstrap token (typed hidden, or generated), a SAML certificate, an
+  optional analytics token and optional R2 backups. It shows the plan, creates
+  the D1 database and KV namespace, migrates, and deploys with the secrets
+  uploaded in the same step. Finally it checks the issuer answers and flags
+  Cloudflare Access (1050). Answers (never secrets) go in the gitignored
+  `.flareid/install.json` and the resource ids in `wrangler.local.jsonc`;
+  `npm run deploy:cli -- --yes` re-runs with them to upgrade.
+- A deploy that skipped the database migrations now answers 503 with how to
+  fix it, instead of a generic error on every page.
+
+### Fixed
+- **Deploy to Cloudflare failed for every other account** with "KV namespace
+  ... not found": `wrangler.jsonc` had one deployment's D1/KV ids and account
+  id committed. The template is account-neutral again, and wrangler provisions
+  the resources on first deploy.
+- `npm run deploy` (now `scripts/ci-deploy.mjs`) handles the first deploy,
+  when the database doesn't exist yet: it deploys first so provisioning
+  creates it, then migrates. It prefers `wrangler.local.jsonc` when present.
+- `npm run deploy:cli` stopped at a test-project type error on a fresh clone;
+  the installer now typechecks only the Worker.
+
+### Changed
+- Icon buttons always show a border, at >= 3:1 contrast against cards and
+  table rows in light and dark themes (red-tinted for destructive actions).
+- Phones (under 640px): a larger type scale (no text under 12px), 16px form
+  fields so iOS Safari doesn't zoom, legible chart labels, and dates and pills
+  that stay on one line in tables that scroll sideways.
+- Updated README screenshot.
+
 ## [4.16.0] - 2026-11-25
 
 Self-service and console UX: access history, sign-in history, SMS codes, one
