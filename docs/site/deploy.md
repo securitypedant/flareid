@@ -5,13 +5,13 @@ FlareID runs as a single Cloudflare Worker with a D1 database and a KV namespace
 ## Deploy
 
 1. Select **Deploy to Cloudflare** on the [FlareID GitHub page](https://github.com/securitypedant/flareid) and sign in to Cloudflare.
-2. Keep the suggested names for the Worker, D1 database and KV namespace, or choose your own.
+2. Keep the suggested names for the Worker, D1 database and KV namespace, or choose your own. Leave the deploy command as `npm run deploy`, which applies the database migrations.
 3. Enter the two secrets, and keep a copy of both:
    - `BOOTSTRAP_TOKEN`: a long random string (`openssl rand -hex 32`). You enter it once, on the setup page.
    - `KEY_ENCRYPTION_KEY`: from `openssl rand -base64 48`. It encrypts the signing keys. **Never change it.**
 4. Select **Deploy**.
 
-Prefer a terminal? Clone the repository, then run `npm install` and `npm run deploy:cli`.
+Prefer a terminal? Clone the repository, run `npm install`, then `npm run deploy:cli`. The installer asks for everything it needs (account, Worker name, hostname, bootstrap token, optional extras), deploys, and prints your setup link. To upgrade later, run `git pull`, then `npm run deploy:cli -- --yes`.
 
 ## Choose your hostname first
 

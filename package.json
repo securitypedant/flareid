@@ -26,7 +26,7 @@
     "typecheck": "tsc --noEmit && tsc --noEmit -p test",
     "test": "vitest run",
     "test:watch": "vitest",
-    "deploy": "wrangler d1 migrations apply DB --remote && wrangler deploy",
+    "deploy": "node scripts/ci-deploy.mjs",
     "deploy:cli": "node scripts/deploy.mjs",
     "deploy:worker-only": "wrangler deploy",
     "db:migrations:local": "wrangler d1 migrations apply DB --local",

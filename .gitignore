@@ -23,3 +23,7 @@ openid.net.env
 !.env.example
 e2e/state/
 scim-verify-out/
+
+# Per-deployment installer output (scripts/deploy.mjs): resource ids and answers, never secrets
+wrangler.local.jsonc
+.flareid/

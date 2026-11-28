@@ -15,9 +15,17 @@ that account once.
 
 ```sh
 export CLOUDFLARE_ACCOUNT_ID=f36003e36a2151b8607ef11a5665e16a
-npx wrangler deploy
-npx wrangler d1 execute flareid-db --remote --file migrations/NNNN_*.sql
+npm run deploy      # migrations + deploy, using wrangler.local.jsonc
 ```
+
+`wrangler.jsonc` is account-neutral (no D1/KV ids, empty `CF_ACCOUNT_ID`):
+the Deploy to Cloudflare button and other accounts' installs depend on it.
+**Never commit an account's resource ids into it** - that broke every other
+account's deploy ("KV namespace ... not found"). The TME Sandbox ids live in
+the gitignored `wrangler.local.jsonc` + `.flareid/install.json`, written by
+the installer (`npm run deploy:cli`; `-- --yes` re-runs with saved answers).
+`npm run deploy` (scripts/ci-deploy.mjs) prefers `wrangler.local.jsonc` when
+present. On a machine without it, run `npm run deploy:cli` once first.
 
 Sanity-check after deploying: `wrangler deployments list` should show the
 new version under the TME Sandbox account.
@@ -25,7 +33,7 @@ new version under the TME Sandbox account.
 ## Verify
 
 ```sh
-npx tsc --noEmit
+npm run typecheck                  # Worker AND test project - CI and the installer run this; plain `npx tsc --noEmit` misses test type errors
 npx vitest run test/ldap.test.ts   # LDAP only
 npx vitest run                     # full suite (~4 min)
 ```
@@ -58,5 +66,5 @@ npx vitest run                     # full suite (~4 min)
 - `workers.dev` (`flareid-idp.tmesandbox.workers.dev`) sits behind
   Cloudflare Access — direct curls return `403 error code: 1050`. Test
   through the configured custom domain / LDAP hostname instead.
-- `scripts/deploy.mjs` intentionally rewrites `wrangler.jsonc` (D1/KV ids,
-  name, issuer) — a dirty working tree after it runs is expected.
+- `scripts/deploy.mjs` (the installer) never touches tracked files: it writes
+  `wrangler.local.jsonc` and `.flareid/install.json`, both gitignored.

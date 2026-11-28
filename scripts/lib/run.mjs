@@ -18,21 +18,28 @@ import { ROOT } from "./paths.mjs";
  * prompt from view but still blocks on it, so a script can hang on something
  * invisible; "ignore" makes that impossible.
  */
-export function run(command, args = [], { cwd = ROOT, env = {}, quiet = false, input } = {}) {
+export function run(command, args = [], { cwd = ROOT, env = {}, quiet = false, input, tee = false } = {}) {
   return new Promise((resolvePromise) => {
     const stdin = input === undefined ? "ignore" : "pipe";
     const child = spawn(resolveCommand(command, cwd), args, {
       cwd,
       env: { ...process.env, CI: "true", ...env },
-      stdio: quiet ? [stdin, "pipe", "pipe"] : [stdin, "inherit", "inherit"],
+      // tee: shown live AND captured, for output that is both progress and data.
+      stdio: quiet || tee ? [stdin, "pipe", "pipe"] : [stdin, "inherit", "inherit"],
       windowsHide: true,
     });
 
     let stdout = "";
     let stderr = "";
-    if (quiet) {
-      child.stdout.on("data", (d) => (stdout += d));
-      child.stderr.on("data", (d) => (stderr += d));
+    if (quiet || tee) {
+      child.stdout.on("data", (d) => {
+        stdout += d;
+        if (tee) process.stdout.write(d);
+      });
+      child.stderr.on("data", (d) => {
+        stderr += d;
+        if (tee) process.stderr.write(d);
+      });
     }
 
     if (input !== undefined) {

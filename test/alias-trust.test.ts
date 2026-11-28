@@ -45,7 +45,7 @@ async function signIn(upn: string): Promise<boolean> {
 }
 
 describe("allow_linking", () => {
-  const profile = { subject: "sub-1", username: "newbie", email: "victim@x.com", givenName: "N", familyName: "U" };
+  const profile = { subject: "sub-1", username: "newbie", email: "victim@x.com", givenName: "N", familyName: "U", displayName: "N U" };
 
   it("off: a matching claim never adopts - JIT mints a separate account", async () => {
     const { apiKey } = await bootstrapInstance();

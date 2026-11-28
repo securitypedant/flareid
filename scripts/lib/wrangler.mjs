@@ -9,6 +9,18 @@ import { capture, run } from "./run.mjs";
 import { detail, error } from "./log.mjs";
 
 /**
+ * Which deployment the Worker-scoped commands (secrets, migrations, deploy)
+ * act on: a generated config file (--config) and the Worker's name (--name).
+ * Unset, wrangler falls back to wrangler.jsonc in the working directory.
+ */
+let target = { config: "", name: "" };
+export function setWranglerTarget(next) {
+  target = { config: next.config ?? "", name: next.name ?? "" };
+}
+const configArgs = () => (target.config ? ["--config", target.config] : []);
+const nameArgs = () => (target.name ? ["--name", target.name] : configArgs());
+
+/**
  * Creates a D1 database if it is not already there; returns its uuid either way.
  *
  * Exits with BOTH commands' output on failure, because the useful information
@@ -58,7 +70,7 @@ export async function ensureKv(dir, name) {
 }
 
 export async function hasSecret(dir, name) {
-  const listed = await capture("wrangler", ["secret", "list"], { cwd: dir });
+  const listed = await capture("wrangler", ["secret", "list", ...nameArgs()], { cwd: dir });
   return (listed.stdout + listed.stderr).includes(`"name": "${name}"`);
 }
 
@@ -70,7 +82,7 @@ export async function hasSecret(dir, name) {
  * rules.
  */
 export async function setSecret(dir, name, value) {
-  const result = await run("wrangler", ["secret", "put", name], { cwd: dir, quiet: true, input: value });
+  const result = await run("wrangler", ["secret", "put", name, ...nameArgs()], { cwd: dir, quiet: true, input: value });
   if (result.code !== 0) {
     error(`Could not set ${name}:`);
     console.error(result.stdout + result.stderr);
@@ -90,7 +102,7 @@ export async function setSecretOnce(dir, name, value, { force = false, reason = 
 }
 
 export async function applyMigrations(dir, dbName) {
-  const result = await run("wrangler", ["d1", "migrations", "apply", dbName, "--remote"], { cwd: dir });
+  const result = await run("wrangler", ["d1", "migrations", "apply", dbName, "--remote", ...configArgs()], { cwd: dir });
   if (result.code !== 0) {
     error(`Migrations failed for ${dbName}.`);
     process.exit(result.code);
@@ -105,10 +117,9 @@ export async function applyMigrations(dir, dbName) {
  * get it, and FlareID needs it: with no custom domain, its issuer IS that
  * hostname, which is only knowable after a deploy.
  */
-export async function deployWorker(dir, { quiet = false } = {}) {
-  const result = quiet
-    ? await capture("wrangler", ["deploy"], { cwd: dir })
-    : await run("wrangler", ["deploy"], { cwd: dir });
+export async function deployWorker(dir, { quiet = false, secretsFile = "" } = {}) {
+  const args = ["deploy", ...configArgs(), ...(secretsFile ? ["--secrets-file", secretsFile] : [])];
+  const result = quiet ? await capture("wrangler", args, { cwd: dir }) : await run("wrangler", args, { cwd: dir, tee: true });
   if (result.code !== 0) {
     error(`Deploy failed in ${dir}.`);
     if (quiet) console.error(result.stdout + result.stderr);

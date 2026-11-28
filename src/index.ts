@@ -151,9 +151,27 @@ app.route("/", userinfo);
 app.route("/", account);
 app.route("/", admin);
 
+/**
+ * A deploy that skipped the migrations (e.g. a build whose deploy command is
+ * plain `wrangler deploy` rather than `npm run deploy`) has an empty database:
+ * say how to fix it instead of failing every request opaquely.
+ */
+function unmigrated(err: unknown, request: Request, appName: string): Response | null {
+  if (!/no such table/i.test(err instanceof Error ? err.message : String(err))) return null;
+  return errorResponse(
+    request,
+    appName,
+    503,
+    "This FlareID's database has not been set up yet. Run `npm run deploy` (it applies the migrations), or set the build's deploy command to `npm run deploy` and redeploy."
+  );
+}
+
 app.onError((err, c) => {
   console.error(err);
-  return errorResponse(c.req.raw, c.get("appName") ?? "FlareID", 500, "Something went wrong on our side. Please try again in a moment.");
+  return (
+    unmigrated(err, c.req.raw, c.get("appName") ?? "FlareID") ??
+    errorResponse(c.req.raw, c.get("appName") ?? "FlareID", 500, "Something went wrong on our side. Please try again in a moment.")
+  );
 });
 
 app.notFound((c) => errorResponse(c.req.raw, c.get("appName") ?? "FlareID", 404, "There's no page at this address. Check the link, or go back."));
@@ -164,9 +182,16 @@ export default {
   // own https origin - see lib/issuer.ts. Everything downstream sees a
   // non-empty c.env.ISSUER_URL.
   async fetch(request: Request, env: Env, ctx: ExecutionContext) {
-    const resolved = await withResolvedIssuer(env, request);
-    if (resolved instanceof Response) return resolved;
-    return app.fetch(request, resolved, ctx);
+    try {
+      const resolved = await withResolvedIssuer(env, request);
+      if (resolved instanceof Response) return resolved;
+      return await app.fetch(request, resolved, ctx);
+    } catch (err) {
+      const res = unmigrated(err, request, env.APP_NAME || "FlareID");
+      if (!res) throw err;
+      console.error(err);
+      return res;
+    }
   },
 
   // Inbound TCP: Spectrum hands LDAP(S) connections here (LDAP.md).

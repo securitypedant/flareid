@@ -115,7 +115,7 @@ set, rather than setting every password in the directory to the empty string.
 - **`npm run seed:generate`** and `scripts/generate-seed.mjs` are gone. They
   read another repository's migrations to emit a FlareID migration. Directory
   data now arrives over the API.
-- **`npm run deploy:cli`** runs `scripts/deploy.mjs`, which does rather more
-  than `wrangler deploy` - creating resources, migrating, generating keys and
-  setting secrets. `npm run deploy` applies the migrations and deploys;
-  `npm run deploy:worker-only` only deploys.
+- **`npm run deploy:cli`** runs `scripts/deploy.mjs`, the interactive
+  installer: it creates resources, migrates, generates keys and deploys with
+  the secrets. `npm run deploy` (scripts/ci-deploy.mjs) applies the migrations
+  and deploys; `npm run deploy:worker-only` only deploys.

@@ -14,10 +14,10 @@ Your copy of FlareID lives in a GitHub or GitLab repository in your account, and
 ```sh
 git pull
 npm install
-npm run deploy
+npm run deploy:cli -- --yes
 ```
 
-`npm run deploy` applies any new migrations, then deploys the Worker.
+That re-runs the installer with the answers it saved, applies any new migrations, then deploys the Worker. (`npm run deploy` does the same migrate-and-deploy without the checks.)
 
 ## Before you upgrade
 

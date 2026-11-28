@@ -125,7 +125,10 @@ token retires itself once setup completes.
 2. Connect GitHub or GitLab. Cloudflare copies FlareID into a new repository
    in your account, and redeploys from it on every push.
 3. Choose names for the repository, the Worker, the D1 database and the KV
-   namespace, or keep the defaults. They are created for you.
+   namespace, or keep the defaults. They are created for you. Leave the
+   **deploy command** as `npm run deploy`: it applies the database migrations
+   (plain `npx wrangler deploy` skips them, and every page then says the
+   database is not set up).
 4. Enter the two secrets, and keep a copy of the first:
    - `BOOTSTRAP_TOKEN`: `openssl rand -hex 32`. You type it in at `/setup`.
    - `KEY_ENCRYPTION_KEY`: `openssl rand -base64 48`. It encrypts the
@@ -174,27 +177,41 @@ hostname, or use a custom domain.
 ## Deploying from a terminal
 
 ```bash
+git clone https://github.com/securitypedant/flareid && cd flareid
 npm install
-npx wrangler login                 # or export CLOUDFLARE_API_TOKEN
 npm run deploy:cli
 ```
 
-That creates the D1 database and KV namespace, applies the migrations, sets the
-`BOOTSTRAP_TOKEN` and `KEY_ENCRYPTION_KEY` secrets, generates the SAML signing
-key and certificate (both secrets), deploys, and prints the token and where to
-finish setup. **It writes to `wrangler.jsonc`** - the resource ids it created
-(and a pinned issuer, when it knows one) - so expect a dirty working tree
-afterwards. `npm run deploy` is just migrate-and-deploy, what Workers Builds
-runs for a button deployment.
+The installer walks you through it:
 
-Useful environment variables:
+1. Checks Node (20+) and the project's wrangler.
+2. Signs you in (browser, or paste an API token) and asks which account to use.
+3. Asks for the Worker name, the product name, and where people will reach it:
+   a custom domain on a zone in the account (recommended; it becomes the
+   issuer and its DNS record is created for you) or the free workers.dev
+   address.
+4. Asks for a bootstrap token (Enter generates one), whether to generate a
+   SAML signing certificate, and two optional extras: an analytics token for
+   the admin performance panel, and an R2 bucket for daily backups.
+5. Shows the plan, then creates the D1 database and KV namespace, applies the
+   migrations and deploys with every secret uploaded in the same step.
+   `KEY_ENCRYPTION_KEY` is always generated; an existing one is never
+   replaced.
+6. Checks the issuer answers (and warns if Cloudflare Access is blocking it),
+   then prints the bootstrap token and the `/setup` link.
 
-| Variable | Effect |
-|---|---|
-| `CLOUDFLARE_ACCOUNT_ID` | Required if your token can see more than one account |
-| `ZONE_NAME` | Puts FlareID on `idp.<ZONE_NAME>` and pins that as the issuer |
-| `FLAREID_SUBDOMAIN` | Default `idp` |
-| `FLAREID_ISSUER_URL` | Pin the issuer explicitly |
+Nothing account-specific lands in tracked files: the resource ids go in
+`wrangler.local.jsonc` and your answers (never secrets) in
+`.flareid/install.json`, both gitignored. **To upgrade:** `git pull`, then
+`npm run deploy:cli -- --yes`, which re-runs with the saved answers. Once the
+installer has run on a machine, `npm run deploy` uses its
+`wrangler.local.jsonc` too.
+
+For CI or scripts, `--yes` never prompts, and these override the saved
+answers: `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_API_TOKEN`,
+`FLAREID_WORKER_NAME`, `FLAREID_HOSTNAME`, `FLAREID_APP_NAME`.
+`npm run deploy:cli -- --help` lists everything, including the API token
+permissions.
 
 ## First-run setup over the API
 

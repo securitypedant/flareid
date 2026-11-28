@@ -1,13 +1,15 @@
 {
-  // Deployable as it stands, by anyone: the Deploy to Cloudflare button (see
-  // README) provisions the D1 database and KV namespace below in the
-  // deployer's own account and rewrites their ids, and nothing here belongs to
-  // one particular deployment. Secrets go in Worker secrets - the ones a
-  // deployment needs are listed in .dev.vars.example.
+  // Deployable as it stands, by anyone, into any account: nothing here belongs
+  // to one deployment. The D1 database and KV namespace carry no ids on
+  // purpose - wrangler creates them on the first deploy (automatic
+  // provisioning), which is what the Deploy to Cloudflare button relies on.
+  // Do NOT commit an account's ids here: every other account's deploy then
+  // fails with "KV namespace ... not found".
   //
-  // `npm run deploy:cli` (scripts/deploy.mjs) does the same from a terminal and
-  // writes the ids it creates into this file, so expect it to be dirty in your
-  // working tree afterwards.
+  // `npm run deploy:cli` (scripts/deploy.mjs) is the interactive installer; it
+  // writes this deployment's ids to wrangler.local.jsonc (gitignored), which
+  // `npm run deploy` then prefers. Secrets go in Worker secrets - the ones a
+  // deployment needs are listed in .dev.vars.example.
   "$schema": "node_modules/wrangler/config-schema.json",
   "name": "flareid-idp",
   "main": "src/index.ts",
@@ -29,7 +31,7 @@
     "APP_NAME": "FlareID",
     // Account id for the performance dashboard on the admin overview, read
     // back from Analytics Engine with the CF_ANALYTICS_TOKEN secret. Optional.
-    "CF_ACCOUNT_ID": "f36003e36a2151b8607ef11a5665e16a",
+    "CF_ACCOUNT_ID": "",
     // The issuer this IdP identifies itself as, in OIDC discovery, every
     // id_token and the SAML metadata. Relying parties must match it exactly.
     // Empty: worked out at runtime (src/lib/issuer.ts) - the origin first-run
@@ -64,7 +66,6 @@
     {
       "binding": "DB",
       "database_name": "flareid-db",
-      "database_id": "f9ea9faa-9016-4e75-af71-5c654093cd44",
       "migrations_dir": "migrations"
     }
   ],
@@ -78,8 +79,7 @@
     {
       // Short-lived login-flow state, pending MFA challenges, and rate-limit
       // counters. Nothing in here needs to survive being lost.
-      "binding": "SESSIONS_KV",
-      "id": "af20f3a4a88e40329062d78a2fc86f99"
+      "binding": "SESSIONS_KV"
     }
   ],
   // Outbound email (Cloudflare Email Sending) for password recovery and
