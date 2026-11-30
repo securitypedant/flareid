@@ -4,6 +4,31 @@ Notable changes to FlareID. This project follows [semantic
 versioning](https://semver.org/) from v1.0.0 onward; until then, minor versions
 may break things.
 
+## [4.18.0] - 2026-11-29
+
+### Added
+- **MCP server at `/mcp`**, so AI assistants (Claude, Cursor, VS Code, Devin and
+  others) can manage FlareID. It uses the Streamable HTTP transport and is
+  stateless JSON-RPC. It is switched on under **Integrations → MCP server**
+  and is off by default.
+  - **Tools** are generated from the provisioning API registry, one per
+    operation, with read-only and destructive hints. Each person sees only
+    the tools their administrator role allows. Setup, break-glass recovery,
+    backup and restore, and photo upload are left out.
+  - **Calls** run the real API route in-process as the person, so validation,
+    guards, permission checks and auditing are the API's own. Audit rows name
+    the person "via MCP (client)".
+  - **Sign-in** uses FlareID's own OAuth: the new `mcp` scope, sign-in with
+    MFA, and a consent screen that names the MCP grant. Discovery uses RFC
+    9728 protected-resource metadata and RFC 8414
+    `/.well-known/oauth-authorization-server`. Only administrators can connect.
+  - **Admin page**: the switch, the server URL, client setup snippets, and the
+    connected assistants with a disconnect action. API: `GET`/`PUT
+    /api/v1/mcp`, `DELETE /api/v1/mcp/clients/{client_id}`. Guide:
+    `/docs/mcp`.
+- Dynamic client registration accepts private-use redirect schemes
+  (`cursor://...`) for public clients (RFC 8252).
+
 ## [4.17.0] - 2026-11-28
 
 Installing into any account, from the button or a terminal.
