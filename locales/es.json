@@ -124,6 +124,7 @@
     "consent.claims.custom": "Atributos personalizados (el claim anidado \"custom\")",
     "consent.claims.groups": "Pertenencia a grupos",
     "consent.offline": "Mantener la sesión iniciada cuando no la estás usando (acceso sin conexión)",
+    "consent.mcp": "Administrar {appName} en tu nombre: todo lo que permite tu rol de administrador (MCP)",
     "consent.cancel": "Cancelar",
     "consent.allow": "Permitir",
     "consent.withdraw": "Puedes retirar este permiso en cualquier momento desde Mi cuenta → Aplicaciones conectadas.",

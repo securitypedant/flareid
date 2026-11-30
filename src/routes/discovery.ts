@@ -7,9 +7,10 @@ import { SSF_EVENTS } from "../lib/ssf.js";
 
 export const discovery = new Hono<{ Bindings: Env }>();
 
-discovery.get("/.well-known/openid-configuration", (c) => {
-  const issuer = c.env.ISSUER_URL;
-  return c.json({
+/** OIDC discovery, also served as RFC 8414 OAuth authorization-server metadata (which MCP clients look up). */
+function discoveryDocument(env: Env) {
+  const issuer = env.ISSUER_URL;
+  return {
     issuer,
     authorization_endpoint: `${issuer}/authorize`,
     token_endpoint: `${issuer}/token`,
@@ -52,8 +53,11 @@ discovery.get("/.well-known/openid-configuration", (c) => {
     introspection_endpoint_auth_methods_supported: ["client_secret_basic", "client_secret_post"],
     revocation_endpoint_auth_methods_supported: ["client_secret_basic", "client_secret_post", "none"],
     code_challenge_methods_supported: ["S256"],
-  });
-});
+  };
+}
+
+discovery.get("/.well-known/openid-configuration", (c) => c.json(discoveryDocument(c.env)));
+discovery.get("/.well-known/oauth-authorization-server", (c) => c.json(discoveryDocument(c.env)));
 
 discovery.get("/jwks.json", async (c) => {
   await jwksRotationProbe(c.env);

@@ -63,7 +63,8 @@ export function consoleCtx(c: Context<{ Bindings: Env }>): ServiceCtx {
 
 export function apiCtx(c: Context<{ Bindings: Env }>): ServiceCtx {
   const actor = c.get("apiActor");
-  return { env: c.env, actor: auditActor(actor), privileged: hasScope(actor.scopes, "admin"), selfId: null, req: c.req.raw, waitUntil: (p) => c.executionCtx.waitUntil(p) };
+  // selfId: an MCP caller is a person, so the "not on your own account" guards apply to them as in the console.
+  return { env: c.env, actor: auditActor(actor), privileged: hasScope(actor.scopes, "admin"), selfId: actor.kind === "mcp" ? (actor.userId ?? null) : null, req: c.req.raw, waitUntil: (p) => c.executionCtx.waitUntil(p) };
 }
 
 export function audit(ctx: ServiceCtx, action: string, target?: string, details?: Record<string, unknown>): Promise<void> {

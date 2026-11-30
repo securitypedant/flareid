@@ -124,6 +124,7 @@
     "consent.claims.custom": "Attributs personnalisés (la revendication custom imbriquée)",
     "consent.claims.groups": "Appartenance aux groupes",
     "consent.offline": "Rester connecté lorsque vous ne l'utilisez pas (accès hors ligne)",
+    "consent.mcp": "Gérer {appName} en votre nom : tout ce que votre rôle d'administrateur permet (MCP)",
     "consent.cancel": "Annuler",
     "consent.allow": "Autoriser",
     "consent.withdraw": "Vous pouvez retirer cette autorisation à tout moment depuis My account → Connected apps.",

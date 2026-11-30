@@ -5,6 +5,9 @@ import { expand } from "../lib/permissions.js";
 import { FACTORS, factorEnrolmentCounts, isFactorEnabled, isFactorUsable, listPolicies, type FactorKey } from "../lib/auth-policy.js";
 import { getEmailSettings, isEmailAddress, isEmailConfigured, isEmailEnabled } from "../lib/email.js";
 import { getSmsConfig, saveSmsConfig, smsConfigured } from "../lib/sms.js";
+import { isMcpEnabled, listMcpClients, mcpResource, revokeMcpClient, setMcpEnabled } from "../lib/mcp-access.js";
+import { logAudit } from "../lib/audit.js";
+import { auditActor } from "../lib/api-auth.js";
 import { DEFAULT_TEMPLATES, getAccent, getTemplate, TEMPLATE_INFO, type TemplateKey } from "../lib/email-templates.js";
 import { getRateLimitPolicy } from "../lib/rate-limit.js";
 import {
@@ -110,6 +113,61 @@ defineRoute(
     const body = await readJson<{ from_address: string; from_name?: string }>(c);
     await saveEmailSettings(apiCtx(c), String(body.from_address ?? ""), String(body.from_name ?? ""));
     return c.json(await emailJson(c.env));
+  }
+);
+
+const McpSchema = z
+  .object({
+    enabled: z.boolean().openapi({ description: "Whether /mcp answers and /authorize grants the mcp scope." }),
+    endpoint: z.string().openapi({ description: "The MCP server URL to give an MCP client (Streamable HTTP)." }),
+    clients: z.array(z.object({ client_id: z.string(), client_name: z.string(), username: z.string(), last_issued: z.string() })).openapi({ description: "AI clients holding live MCP tokens, per person." }),
+  })
+  .openapi("McpSettings");
+
+async function mcpJson(env: Env) {
+  const [enabled, clients] = await Promise.all([isMcpEnabled(env), listMcpClients(env)]);
+  return { enabled, endpoint: mcpResource(env.ISSUER_URL), clients: clients.map((g) => ({ client_id: g.client_id, client_name: g.client_name, username: g.upn, last_issued: g.last_issued })) };
+}
+
+defineRoute(
+  { method: "get", path: "/api/v1/mcp", tag: "MCP", permission: "api_keys:read", summary: "Read the MCP server settings", response: McpSchema },
+  async (c) => c.json(await mcpJson(c.env))
+);
+
+defineRoute(
+  {
+    method: "put",
+    path: "/api/v1/mcp",
+    tag: "MCP",
+    permission: "api_keys:write",
+    summary: "Switch the MCP server on or off",
+    description: "Off: /mcp answers 404 and /authorize refuses the mcp scope. Tokens already issued stop working at /mcp straight away.",
+    body: z.object({ enabled: z.boolean() }),
+    response: McpSchema,
+  },
+  async (c) => {
+    const body = await readJson<{ enabled: boolean }>(c);
+    await setMcpEnabled(c.env, body.enabled);
+    await logAudit(c.env, auditActor(c.get("apiActor")), "settings.mcp_updated", "settings", { enabled: body.enabled }, c.req.raw);
+    return c.json(await mcpJson(c.env));
+  }
+);
+
+defineRoute(
+  {
+    method: "delete",
+    path: "/api/v1/mcp/clients/{client_id}",
+    tag: "MCP",
+    permission: "api_keys:write",
+    summary: "Disconnect an MCP client",
+    description: "Revokes the client's mcp-scoped tokens for everyone; it has to sign in again to reconnect.",
+    response: McpSchema,
+  },
+  async (c) => {
+    const clientId = param(c, "client_id");
+    await revokeMcpClient(c.env, clientId);
+    await logAudit(c.env, auditActor(c.get("apiActor")), "settings.mcp_client_revoked", clientId, undefined, c.req.raw);
+    return c.json(await mcpJson(c.env));
   }
 );
 

@@ -50,7 +50,23 @@ function metadataError(message: string) {
 }
 
 /** Redirect URIs follow the same rule as admin-created clients: https, or http on a loopback host. */
-function validRedirectUri(u: string): boolean {
+/**
+ * Private-use URI schemes (RFC 8252 7.1) a native public client may return
+ * to, e.g. cursor://... - anything but the schemes a browser would run or
+ * read from instead of handing to an app.
+ */
+const UNSAFE_SCHEMES = new Set(["javascript:", "data:", "file:", "vbscript:", "about:", "blob:", "filesystem:", "http:", "https:", "ws:", "wss:", "ftp:", "mailto:", "tel:", "sms:"]);
+function nativeAppRedirect(u: string): boolean {
+  try {
+    const url = new URL(u);
+    return /^[a-z][a-z0-9+.-]*:$/.test(url.protocol) && !UNSAFE_SCHEMES.has(url.protocol);
+  } catch {
+    return false;
+  }
+}
+
+function validRedirectUri(u: string, isPublic = false): boolean {
+  if (isPublic && nativeAppRedirect(u)) return true;
   try {
     const url = new URL(u);
     // OIDC Core 3.1.2.1: a redirect_uri MUST NOT include a fragment component.
@@ -83,8 +99,10 @@ function validate(body: ClientMetadata, isUpdate: boolean): { ok: true } | { ok:
       }
     });
     if (frag) return { ok: false, message: `redirect_uri "${frag}" must not contain a fragment component.` };
-    const bad = uris.find((u) => !validRedirectUri(u));
-    if (bad) return { ok: false, message: `redirect_uri "${bad}" must be https (or http on a loopback host).` };
+    // Native apps (public clients, e.g. desktop MCP clients) may also use a private-use scheme.
+    const isPublic = (body.token_endpoint_auth_method ?? "client_secret_basic") === "none";
+    const bad = uris.find((u) => !validRedirectUri(u, isPublic));
+    if (bad) return { ok: false, message: `redirect_uri "${bad}" must be https (or http on a loopback host${isPublic ? ", or a private-use scheme such as myapp://" : ""}).` };
   }
   const httpsFields: [string | undefined, string][] = [
     [body.frontchannel_logout_uri, "frontchannel_logout_uri"],

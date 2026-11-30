@@ -124,6 +124,7 @@
     "consent.claims.custom": "Custom attributes (the nested custom claim)",
     "consent.claims.groups": "Group memberships",
     "consent.offline": "Staying signed in when you are not using it (offline access)",
+    "consent.mcp": "Managing {appName} as you - everything your administrator role allows (MCP)",
     "consent.cancel": "Cancel",
     "consent.allow": "Allow",
     "consent.withdraw": "You can withdraw this any time from My account → Connected apps.",

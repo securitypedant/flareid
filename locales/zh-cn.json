@@ -124,6 +124,7 @@
     "consent.claims.custom": "自定义属性（嵌套的 custom 声明）",
     "consent.claims.groups": "群组成员身份",
     "consent.offline": "在您不使用时保持登录状态（离线访问）",
+    "consent.mcp": "以您的身份管理 {appName} - 您的管理员角色允许的所有操作 (MCP)",
     "consent.cancel": "取消",
     "consent.allow": "允许",
     "consent.withdraw": "您可以随时在“我的账户 → 已连接应用”中撤销。",

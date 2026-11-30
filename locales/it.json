@@ -124,6 +124,7 @@
     "consent.claims.custom": "Attributi personalizzati (il claim annidato \"custom\")",
     "consent.claims.groups": "Appartenenza ai gruppi",
     "consent.offline": "Rimanere connesso quando non lo stai usando (accesso offline)",
+    "consent.mcp": "Gestire {appName} a tuo nome: tutto ciò che il tuo ruolo di amministratore consente (MCP)",
     "consent.cancel": "Annulla",
     "consent.allow": "Consenti",
     "consent.withdraw": "Puoi revocarlo in qualsiasi momento da Il mio account → App connesse.",

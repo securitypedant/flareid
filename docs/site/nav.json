@@ -67,7 +67,8 @@
   {
     "section": "API",
     "pages": [
-      "api"
+      "api",
+      "mcp"
     ]
   }
 ]

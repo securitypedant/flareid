@@ -40,7 +40,7 @@ const SCOPE_GROUPS: Record<string, ClaimGroup[]> = {
   groups: ["groups"],
 };
 
-export const SUPPORTED_SCOPES = ["openid", "email", "profile", "address", "phone", "groups", "offline_access"];
+export const SUPPORTED_SCOPES = ["openid", "email", "profile", "address", "phone", "groups", "offline_access", "mcp"];
 
 export function parseAllowedClaims(client: Pick<OAuthClientRow, "allowed_claims">): ClaimGroup[] {
   if (client.allowed_claims === null || client.allowed_claims === undefined) return [...CLAIM_GROUPS];

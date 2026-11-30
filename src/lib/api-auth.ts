@@ -14,11 +14,31 @@ declare module "hono" {
 }
 
 export interface ApiActor {
-  kind: "bootstrap" | "key";
+  kind: "bootstrap" | "key" | "mcp";
   /** Name recorded in the audit log. Keys use their own name; the bootstrap secret has a fixed one. */
   label: string;
   scopes: ApiScope[];
   keyId?: number;
+  /** For "mcp": the person the MCP client acts for (their role permissions are the scopes). */
+  userId?: number;
+}
+
+/**
+ * In-process credentials for MCP tool calls (routes/mcp.ts): a random token
+ * that lives only for the duration of one call inside this isolate, mapped to
+ * the person's actor. Never stored, never sent over the network, so it cannot
+ * be replayed; an unknown one is just an unknown token.
+ */
+const MCP_PREFIX = "flareid_mcpcall_";
+const mcpCalls = new Map<string, ApiActor>();
+export async function withMcpCallToken<T>(actor: ApiActor, fn: (token: string) => Promise<T>): Promise<T> {
+  const token = MCP_PREFIX + [...crypto.getRandomValues(new Uint8Array(32))].map((b) => b.toString(16).padStart(2, "0")).join("");
+  mcpCalls.set(token, actor);
+  try {
+    return await fn(token);
+  } finally {
+    mcpCalls.delete(token);
+  }
 }
 
 /**
@@ -81,6 +101,14 @@ export async function requireApiAuth(c: Context<{ Bindings: Env }>, next: Next) 
     return c.json({ error: "unauthorized", message: "Expected an Authorization: Bearer <token> header." }, 401, {
       "WWW-Authenticate": 'Bearer realm="flareid"',
     });
+  }
+
+  const mcpActor = token.startsWith(MCP_PREFIX) ? mcpCalls.get(token) : undefined;
+  if (mcpActor) {
+    c.set("apiActor", mcpActor);
+    await next();
+    await logApiRequest(c);
+    return;
   }
 
   if (await bootstrapTokenValid(c.env, token)) {
@@ -168,6 +196,7 @@ export function requireAnyScope(scopes: ApiScope[]) {
 }
 
 /** The shape logAudit() wants for a non-human actor. */
-export function auditActor(actor: ApiActor): { id: null; upn: string } {
-  return { id: null, upn: actor.label };
+export function auditActor(actor: ApiActor): { id: number | null; upn: string } {
+  // An MCP call is the person acting (through their AI client): attribute it to them.
+  return { id: actor.kind === "mcp" ? (actor.userId ?? null) : null, upn: actor.label };
 }

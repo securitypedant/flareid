@@ -124,6 +124,7 @@
     "consent.claims.custom": "カスタム属性（ネストされた custom クレーム）",
     "consent.claims.groups": "グループメンバーシップ",
     "consent.offline": "使用していないときもログイン状態を維持する（オフラインアクセス）",
+    "consent.mcp": "あなたとして {appName} を管理すること - 管理者ロールで許可されているすべての操作 (MCP)",
     "consent.cancel": "キャンセル",
     "consent.allow": "許可",
     "consent.withdraw": "マイアカウント → 接続済みアプリ からいつでも取り消せます。",

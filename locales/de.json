@@ -124,6 +124,7 @@
     "consent.claims.custom": "Benutzerdefinierte Attribute (der verschachtelte Claim „custom“)",
     "consent.claims.groups": "Gruppenmitgliedschaften",
     "consent.offline": "Angemeldet bleiben, auch wenn Sie die App nicht verwenden (Offlinezugriff)",
+    "consent.mcp": "{appName} in Ihrem Namen verwalten - alles, was Ihre Administratorrolle erlaubt (MCP)",
     "consent.cancel": "Abbrechen",
     "consent.allow": "Erlauben",
     "consent.withdraw": "Sie können dies jederzeit unter My account → Connected apps widerrufen.",

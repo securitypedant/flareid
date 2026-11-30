@@ -42,6 +42,7 @@ oidcSession.get("/consent/:id", async (c) => {
 
   const groups = [...effectiveClaimGroups(client, found.pending.request.scope, [...(found.pending.request.claimGroups?.id_token ?? []), ...(found.pending.request.claimGroups?.userinfo ?? [])])];
   const offline = found.pending.request.scope.split(/\s+/).includes("offline_access");
+  const mcp = found.pending.request.scope.split(/\s+/).includes("mcp");
   // The person is known: their brand.
   const appearance = await loginAppearance(c, { userId: found.pending.userId, locale: uiLocale });
   const { appName, locale } = appearance;
@@ -57,6 +58,7 @@ oidcSession.get("/consent/:id", async (c) => {
         <li>${tx("consent.identifier")}</li>
         ${groups.map((g) => `<li>${tx(`consent.claims.${g}`)}</li>`).join("")}
         ${offline ? `<li>${tx("consent.offline")}</li>` : ""}
+        ${mcp ? `<li><strong>${tx("consent.mcp", { appName })}</strong></li>` : ""}
       </ul>
       <form method="POST" action="/consent/${found.id}">
         <div class="row" style="display:flex; gap:10px;">

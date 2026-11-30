@@ -26,6 +26,7 @@ API version 4.17.0.
 - [Signals](#signals) - Shared Signals Framework: outbound CAEP/RISC streams and trusted inbound transmitters.
 - [Email](#email) - Outbound email settings and templates.
 - [SMS](#sms) - Outbound SMS provider settings for phone verification.
+- [MCP](#mcp) - The MCP server at /mcp: the switch, and the AI clients connected to it.
 - [API keys](#api-keys) - Bearer tokens for this API.
 - [Branding](#branding) - The default brand and per-domain brands: app name, logo, sign-in page colours, custom CSS, email accent; email templates.
 - [Security](#security) - Password, session, rate-limit and audit settings; authentication policies and factors.
@@ -3448,6 +3449,84 @@ Response `200`:
 | `telnyx_key_set` | boolean | yes |  |
 | `plivo_id_set` | boolean | yes |  |
 | `plivo_token_set` | boolean | yes |  |
+
+Errors: `400`, `401`, `403` (`{ "error", "message" }`).
+
+## MCP
+
+The MCP server at /mcp: the switch, and the AI clients connected to it.
+
+| Method | Path | Permission | Summary |
+|---|---|---|---|
+| `GET` | `/api/v1/mcp` | `api_keys:read` | Read the MCP server settings |
+| `PUT` | `/api/v1/mcp` | `api_keys:write` | Switch the MCP server on or off |
+| `DELETE` | `/api/v1/mcp/clients/{client_id}` | `api_keys:write` | Disconnect an MCP client |
+
+### `GET /api/v1/mcp`
+
+Read the MCP server settings.
+
+Permission: `api_keys:read`
+
+Response `200`:
+
+`McpSettings`:
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `enabled` | boolean | yes | Whether /mcp answers and /authorize grants the mcp scope. |
+| `endpoint` | string | yes | The MCP server URL to give an MCP client (Streamable HTTP). |
+| `clients` | object[] | yes | AI clients holding live MCP tokens, per person. |
+
+Errors: `400`, `401`, `403` (`{ "error", "message" }`).
+
+### `PUT /api/v1/mcp`
+
+Switch the MCP server on or off.
+
+Off: /mcp answers 404 and /authorize refuses the mcp scope. Tokens already issued stop working at /mcp straight away.
+
+Permission: `api_keys:write`
+
+Request body:
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `enabled` | boolean | yes |  |
+
+Response `200`:
+
+`McpSettings`:
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `enabled` | boolean | yes | Whether /mcp answers and /authorize grants the mcp scope. |
+| `endpoint` | string | yes | The MCP server URL to give an MCP client (Streamable HTTP). |
+| `clients` | object[] | yes | AI clients holding live MCP tokens, per person. |
+
+Errors: `400`, `401`, `403` (`{ "error", "message" }`).
+
+### `DELETE /api/v1/mcp/clients/{client_id}`
+
+Disconnect an MCP client.
+
+Revokes the client's mcp-scoped tokens for everyone; it has to sign in again to reconnect.
+
+Permission: `api_keys:write`
+
+| Parameter | In | Required | Description |
+|---|---|---|---|
+| `client_id` | path | yes | The OIDC client_id. |
+
+Response `200`:
+
+`McpSettings`:
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `enabled` | boolean | yes | Whether /mcp answers and /authorize grants the mcp scope. |
+| `endpoint` | string | yes | The MCP server URL to give an MCP client (Streamable HTTP). |
+| `clients` | object[] | yes | AI clients holding live MCP tokens, per person. |
 
 Errors: `400`, `401`, `403` (`{ "error", "message" }`).
 

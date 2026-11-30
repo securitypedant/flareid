@@ -9,6 +9,7 @@ import { handleLdapConnection } from "./ldap/index.js";
 import { Hono } from "hono";
 import type { Env } from "./env.js";
 import { discovery } from "./routes/discovery.js";
+import { mcp } from "./routes/mcp.js";
 import { authorize } from "./routes/authorize.js";
 import { saml } from "./routes/saml.js";
 import { login } from "./routes/login.js";
@@ -137,6 +138,7 @@ app.get("/", async (c) => c.redirect((await isSetupCompleted(c.env)) ? "/account
 
 app.route("/", setup);
 app.route("/", discovery);
+app.route("/", mcp);
 app.route("/", authorize);
 app.route("/", saml);
 app.route("/", login);

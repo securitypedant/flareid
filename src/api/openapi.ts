@@ -91,6 +91,7 @@ export const TAGS = [
   { name: "Signals", description: "Shared Signals Framework: outbound CAEP/RISC streams and trusted inbound transmitters." },
   { name: "Email", description: "Outbound email settings and templates." },
   { name: "SMS", description: "Outbound SMS provider settings for phone verification." },
+  { name: "MCP", description: "The MCP server at /mcp: the switch, and the AI clients connected to it." },
   { name: "API keys", description: "Bearer tokens for this API." },
   { name: "Branding", description: "The default brand and per-domain brands: app name, logo, sign-in page colours, custom CSS, email accent; email templates." },
   { name: "Security", description: "Password, session, rate-limit and audit settings; authentication policies and factors." },
@@ -187,6 +188,9 @@ const assumeJson: MiddlewareHandler<ApiEnv> = async (c, next) => {
 /** Registered operations, for the parity test: "METHOD /openapi/path" -> permission. */
 export const registeredOperations = new Map<string, ApiScope | null>();
 
+/** Every operation's full definition (path params resolved), in registration order - the MCP tool list is built from it (lib/mcp-tools.ts). */
+export const registeredRoutes: (RouteSpec & { params?: z.ZodObject })[] = [];
+
 export function defineRoute(spec: RouteSpec, handler: ApiHandler): void {
   const names = [...spec.path.matchAll(/\{([^}]+)\}/g)].map((m) => m[1]!);
   const params = spec.params ?? (names.length ? z.object(Object.fromEntries(names.map((n) => [n, z.string().openapi({ description: PARAM_DOCS[n] ?? n })]))) : undefined);
@@ -249,6 +253,7 @@ export function defineRoute(spec: RouteSpec, handler: ApiHandler): void {
     responses,
   });
   registeredOperations.set(`${spec.method.toUpperCase()} ${spec.path}`, perm);
+  registeredRoutes.push({ ...spec, ...(params ? { params } : {}) });
   // The handlers are plain Hono handlers reading the raw body, so the typed
   // response machinery of openapi() is bypassed rather than satisfied.
   (api.openapi as unknown as (r: RouteConfig, h: ApiHandler) => void)(route, handler);

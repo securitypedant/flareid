@@ -16,6 +16,7 @@ import { authorizeErrorRedirect, effectiveClaimGroups, hasConsent, redirectUriAl
 import { formPostPage } from "../lib/saml/post-form.js";
 import { decodeJwt } from "jose";
 import { resolveRequestObject } from "../lib/request-object.js";
+import { isMcpEnabled, scopeHasMcp } from "../lib/mcp-access.js";
 import { amrSatisfiesMfa, appAccessAllowed, appPolicy, appPostureDenied, appRequiresMfa } from "../services/clients.js";
 import { logAudit } from "../lib/audit.js";
 
@@ -63,11 +64,23 @@ export async function finishOidcAuthorize(
   opts: { consented?: boolean } = {}
 ): Promise<{ redirectTo: string }> {
   const client = await getClientByClientId(env, req.clientId);
+  // The "mcp" scope (routes/mcp.ts) lets a client act as this person through
+  // the MCP server: only while MCP is switched on, and only for someone with
+  // an administrator role. It grants nothing beyond that role, so app
+  // assignment - which self-registered MCP clients never have - is not asked.
+  const wantsMcp = scopeHasMcp(req.scope);
+  if (wantsMcp) {
+    const why = !(await isMcpEnabled(env)) ? "MCP access is switched off on this FlareID." : !(await isAdministrator(env, userId)) ? "MCP access needs an administrator role." : "";
+    if (why) {
+      await logAudit(env, { id: userId, upn: String(userId) }, "oauth.app_denied", client?.name ?? req.clientId, { client_id: req.clientId, reason: "mcp" });
+      return { redirectTo: authorizeErrorRedirect(env.ISSUER_URL, req.redirectUri, "access_denied", req.state, why) };
+    }
+  }
   // App assignment: a restricted client refuses anyone outside its assigned
   // users/groups, whichever path got here (reused session, fresh login,
   // consent, MFA resume). The redirect_uri was validated when the request was
   // parked, so the denial goes back to the client per RFC 6749 4.1.2.1.
-  if (client && !appAccessAllowed(client, await getUserGroupIds(env, userId), userId)) {
+  if (client && !wantsMcp && !appAccessAllowed(client, await getUserGroupIds(env, userId), userId)) {
     await logAudit(env, { id: userId, upn: String(userId) }, "oauth.app_denied", client.name, { client_id: client.client_id });
     return { redirectTo: authorizeErrorRedirect(env.ISSUER_URL, req.redirectUri, "access_denied", req.state, "Your account is not allowed to use this application.") };
   }

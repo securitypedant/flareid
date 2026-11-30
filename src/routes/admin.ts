@@ -114,6 +114,7 @@ import {
 import { addGroupManagers, assertRuleAllowed, bulkAddMembers, bulkSetRequestable, createGroup, deleteGroup, freezeGroup, groupMembers, removeGroupManager, removeGroupMember, updateGroup } from "../services/groups.js";
 import { groupManagers } from "../lib/group-managers.js";
 import { notificationFeedFor } from "../lib/notifications.js";
+import { isMcpEnabled, listMcpClients, mcpResource, revokeMcpClient, setMcpEnabled } from "../lib/mcp-access.js";
 import { describeReport, getReport, openReportsFor, resolveReport } from "../lib/account-reports.js";
 import { avatarUrl } from "../lib/photos.js";
 import { deleteClient, getClientById, ID_TOKEN_ALGS, isIdTokenAlg, rotateClientSecret, updateClient, validFrontchannelUri } from "../services/clients.js";
@@ -519,6 +520,7 @@ const INTEGRATION_PAGES = [
   { key: "email", label: "Email" },
   { key: "sms", label: "SMS" },
   { key: "api-keys", label: "API keys" },
+  { key: "mcp", label: "MCP server" },
   { key: "cf-one", label: "Cloudflare One" },
   { key: "signals", label: "Signals" },
 ] as const;
@@ -4010,6 +4012,73 @@ admin.post("/admin/saml/settings", async (c) => {
   await setDisabledAlgorithms(c.env, saved);
   await logAudit(c.env, c.get("user"), "saml.disabled_algorithms_changed", undefined, { count: saved.length }, c.req.raw);
   return c.redirect("/admin/integrations/saml?saved=1", 302);
+});
+
+// ---------- MCP server (routes/mcp.ts) ----------
+
+admin.get("/admin/integrations/mcp", async (c) => {
+  const [enabled, clients] = await Promise.all([isMcpEnabled(c.env), listMcpClients(c.env)]);
+  const endpoint = mcpResource(c.env.ISSUER_URL);
+  return c.html(
+    layout(
+      c,
+      "MCP server",
+      `
+      ${c.req.query("saved") ? successBanner("Saved.") : ""}
+      ${cardSection(`
+        <div class="row between" style="margin:0 0 6px; align-items:flex-start;">
+          <h2 style="margin:0;">Model Context Protocol</h2>
+          <span class="badge badge-status ${enabled ? "badge-active" : "badge-neutral"}">${enabled ? "On" : "Off"}</span>
+        </div>
+        ${integrationIntro("Lets AI assistants that speak MCP - Claude, Cursor, VS Code, Devin and others - manage this identity provider. People connect a client by signing in here (with their second factor) and approving it; the assistant then sees exactly the API operations their administrator role allows, and every call it makes is in the log under their name. Nobody without an administrator role can connect.")}
+        <table style="margin:10px 0 0;"><tbody>${copyableRow("MCP server URL", endpoint)}</tbody></table>
+        <form method="POST" action="/admin/mcp" style="margin-top:14px;">
+          <input type="hidden" name="enabled" value="${enabled ? "0" : "1"}" />
+          <div class="form-actions end"><button class="${enabled ? "secondary" : "primary"}" type="submit" ${enabled ? confirmAttrs("/mcp stops answering and connected assistants lose access straight away. Their grants come back if you switch it on again.", { title: "Switch the MCP server off?", action: "Switch off" }) : ""}>${enabled ? "Switch off" : "Switch on"}</button></div>
+        </form>
+      `)}
+      ${cardSection(`
+        <h2>Connect an assistant</h2>
+        <p class="muted">Use the URL above as a remote (Streamable HTTP) MCP server. The client opens a browser for sign-in the first time.</p>
+        <h3>Claude Code</h3>
+        ${codeBlock(`claude mcp add --transport http flareid ${endpoint}`, { className: "" })}
+        <h3>Cursor, VS Code, Claude Desktop and other JSON-configured clients</h3>
+        ${codeBlock(JSON.stringify({ mcpServers: { flareid: { url: endpoint } } }, null, 2), { className: "" })}
+        <p class="muted">Clients that only run local servers can bridge with <code>npx mcp-remote ${escapeHtml(endpoint)}</code>.</p>
+      `)}
+      ${cardSection(`
+        <h2>Connected assistants</h2>
+        ${
+          clients.length
+            ? `<table><thead><tr><th>Client</th><th>Person</th><th>Last token</th><th></th></tr></thead><tbody>
+              ${clients
+                .map(
+                  (g) => `<tr><td>${escapeHtml(g.client_name)}</td><td><a href="/admin/users/${g.user_id}">${escapeHtml(g.upn)}</a></td><td>${ts(g.last_issued)}</td>
+                  <td>${rowActions(`<form method="POST" action="/admin/mcp/clients/${encodeURIComponent(g.client_id)}/revoke" ${confirmAttrs(`${g.client_name} loses MCP access for everyone using it; they have to sign in again to reconnect.`, { title: `Disconnect ${g.client_name}?`, action: "Disconnect", danger: true })}>${iconButton("logOut", "Disconnect", { danger: true })}</form>`)}</td></tr>`
+                )
+                .join("")}
+            </tbody></table>`
+            : '<p class="muted">No assistant is connected.</p>'
+        }
+      `)}
+      `,
+      [{ label: "Admin", href: "/admin" }, INTEGRATIONS_CRUMB, { label: "MCP server" }]
+    )
+  );
+});
+
+admin.post("/admin/mcp", async (c) => {
+  const on = String((await c.req.parseBody()).enabled ?? "") === "1";
+  await setMcpEnabled(c.env, on);
+  await logAudit(c.env, c.get("user"), "settings.mcp_updated", "settings", { enabled: on }, c.req.raw);
+  return c.redirect("/admin/integrations/mcp?saved=1", 302);
+});
+
+admin.post("/admin/mcp/clients/:clientId/revoke", async (c) => {
+  const clientId = c.req.param("clientId");
+  await revokeMcpClient(c.env, clientId);
+  await logAudit(c.env, c.get("user"), "settings.mcp_client_revoked", clientId, undefined, c.req.raw);
+  return c.redirect("/admin/integrations/mcp?saved=1", 302);
 });
 
 admin.get("/admin/integrations/api-keys", async (c) => {

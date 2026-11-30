@@ -18,6 +18,7 @@ export const ADMIN_HELP: Record<string, string> = {
   integrations: "/docs",
   "integrations/saml": "/docs/saml",
   "integrations/api-keys": "/docs/api#api-keys",
+  "integrations/mcp": "/docs/mcp",
   "integrations/scim": "/docs/scim",
   "integrations/ldap": "/docs/ldap",
   "integrations/federation": "/docs/federation",

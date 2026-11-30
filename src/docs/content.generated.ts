@@ -185,6 +185,10 @@ export const DOCS_NAV: DocSection[] = [
       {
         "slug": "api",
         "title": "Provisioning API"
+      },
+      {
+        "slug": "mcp",
+        "title": "MCP server"
       }
     ]
   }
@@ -1165,6 +1169,36 @@ export const DOCS_PAGES: Record<string, DocPage> = {
       "example-create-a-user",
       "setting-up-a-new-deployment",
       "emergency-access"
+    ]
+  },
+  "mcp": {
+    "slug": "mcp",
+    "title": "MCP server",
+    "description": "FlareID has a built-in Model Context Protocol server, so AI assistants such as Claude, Cursor, VS Code and Devin can manage the identity provider for you: find a user, add them to a group, review access requests, read the log.",
+    "headings": [
+      {
+        "id": "switch-it-on",
+        "text": "Switch it on"
+      },
+      {
+        "id": "connect-an-assistant",
+        "text": "Connect an assistant"
+      },
+      {
+        "id": "what-an-assistant-can-do",
+        "text": "What an assistant can do"
+      },
+      {
+        "id": "disconnect-an-assistant",
+        "text": "Disconnect an assistant"
+      }
+    ],
+    "html": "<p>FlareID has a built-in <a href=\"https://modelcontextprotocol.io\" target=\"_blank\" rel=\"noopener noreferrer\">Model Context Protocol</a> server, so AI assistants such as Claude, Cursor, VS Code and Devin can manage the identity provider for you: find a user, add them to a group, review access requests, read the log.</p>\n<h2 id=\"switch-it-on\"><a class=\"docs-anchor\" href=\"#switch-it-on\" aria-hidden=\"true\" tabindex=\"-1\">#</a>Switch it on</h2>\n<ol>\n<li>Go to <strong>Integrations → MCP server</strong>.</li>\n<li>Select <strong>Switch on</strong>.</li>\n<li>Copy the <strong>MCP server URL</strong> (<code>https://&lt;your hostname&gt;/mcp</code>).</li>\n</ol>\n<p>While it&#39;s off, <code>/mcp</code> doesn&#39;t answer and no assistant can connect.</p>\n<h2 id=\"connect-an-assistant\"><a class=\"docs-anchor\" href=\"#connect-an-assistant\" aria-hidden=\"true\" tabindex=\"-1\">#</a>Connect an assistant</h2>\n<p>Add the URL as a remote (Streamable HTTP) MCP server. For example, in Claude Code:</p>\n<pre><code class=\"language-sh\">claude mcp add --transport http flareid https://idp.example.com/mcp\n</code></pre>\n<p>In clients configured with JSON (Cursor, VS Code, Claude Desktop):</p>\n<pre><code class=\"language-json\">{ &quot;mcpServers&quot;: { &quot;flareid&quot;: { &quot;url&quot;: &quot;https://idp.example.com/mcp&quot; } } }\n</code></pre>\n<p>The first time, the assistant opens a browser. You sign in to FlareID as usual, with your second factor, and approve the access. The assistant registers itself; there&#39;s nothing to create first.</p>\n<h2 id=\"what-an-assistant-can-do\"><a class=\"docs-anchor\" href=\"#what-an-assistant-can-do\" aria-hidden=\"true\" tabindex=\"-1\">#</a>What an assistant can do</h2>\n<ul>\n<li><strong>Only what your role allows.</strong> Every provisioning <a href=\"/docs/api\">API</a> operation is a tool, and an assistant sees only the ones your administrator role permits. A Help desk role gets help-desk tools; a Super Admin gets everything.</li>\n<li><strong>Only administrators can connect.</strong> People without an administrator role are refused at sign-in.</li>\n<li><strong>Everything is logged under your name</strong>, marked as coming through MCP, in <strong>Log</strong>.</li>\n<li><strong>The same rules as the console.</strong> Validation and guards are the API&#39;s own; for example, you can&#39;t delete your own account through an assistant either.</li>\n<li><strong>Some operations are left out:</strong> first-run setup, the emergency administrator reset and whole-database backup and restore.</li>\n</ul>\n<h2 id=\"disconnect-an-assistant\"><a class=\"docs-anchor\" href=\"#disconnect-an-assistant\" aria-hidden=\"true\" tabindex=\"-1\">#</a>Disconnect an assistant</h2>\n<p><strong>Integrations → MCP server → Connected assistants</strong> lists every assistant holding access, and for whom. The disconnect icon revokes it; it has to sign in again to come back. Switching the MCP server off stops every assistant at once.</p>",
+    "ids": [
+      "switch-it-on",
+      "connect-an-assistant",
+      "what-an-assistant-can-do",
+      "disconnect-an-assistant"
     ]
   }
 };

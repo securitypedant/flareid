@@ -67,6 +67,8 @@ export async function canSignIn(env: Env, userId: number): Promise<boolean> {
 /** Console areas by path prefix; the request method picks read (GET) or write (POST). */
 const PATH_AREAS: [string, Area][] = [
   ["/admin/integrations/api-keys", "api_keys"],
+  ["/admin/integrations/mcp", "api_keys"],
+  ["/admin/mcp", "api_keys"],
   ["/admin/api-keys", "api_keys"],
   ["/admin/integrations/oidc", "oidc"],
   ["/admin/clients", "oidc"],

@@ -89,6 +89,10 @@
       "description": "Outbound SMS provider settings for phone verification."
     },
     {
+      "name": "MCP",
+      "description": "The MCP server at /mcp: the switch, and the AI clients connected to it."
+    },
+    {
       "name": "API keys",
       "description": "Bearer tokens for this API."
     },
@@ -1116,6 +1120,51 @@
           "sending",
           "from_address",
           "from_name"
+        ]
+      },
+      "McpSettings": {
+        "type": "object",
+        "properties": {
+          "enabled": {
+            "type": "boolean",
+            "description": "Whether /mcp answers and /authorize grants the mcp scope."
+          },
+          "endpoint": {
+            "type": "string",
+            "description": "The MCP server URL to give an MCP client (Streamable HTTP)."
+          },
+          "clients": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "client_id": {
+                  "type": "string"
+                },
+                "client_name": {
+                  "type": "string"
+                },
+                "username": {
+                  "type": "string"
+                },
+                "last_issued": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "client_id",
+                "client_name",
+                "username",
+                "last_issued"
+              ]
+            },
+            "description": "AI clients holding live MCP tokens, per person."
+          }
+        },
+        "required": [
+          "enabled",
+          "endpoint",
+          "clients"
         ]
       },
       "SmsSettings": {
@@ -9917,6 +9966,204 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/EmailSettings"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request (`invalid_request`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing, unknown, revoked or expired token.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The token lacks the permission, or the action needs `*` (admin) because it touches an administrator.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/mcp": {
+      "get": {
+        "tags": [
+          "MCP"
+        ],
+        "summary": "Read the MCP server settings",
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-permission": "api_keys:read",
+        "responses": {
+          "200": {
+            "description": "Success.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/McpSettings"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request (`invalid_request`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing, unknown, revoked or expired token.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The token lacks the permission, or the action needs `*` (admin) because it touches an administrator.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "MCP"
+        ],
+        "summary": "Switch the MCP server on or off",
+        "description": "Off: /mcp answers 404 and /authorize refuses the mcp scope. Tokens already issued stop working at /mcp straight away.",
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-permission": "api_keys:write",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "enabled": {
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "enabled"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Success.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/McpSettings"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request (`invalid_request`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing, unknown, revoked or expired token.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The token lacks the permission, or the action needs `*` (admin) because it touches an administrator.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/mcp/clients/{client_id}": {
+      "delete": {
+        "tags": [
+          "MCP"
+        ],
+        "summary": "Disconnect an MCP client",
+        "description": "Revokes the client's mcp-scoped tokens for everyone; it has to sign in again to reconnect.",
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-permission": "api_keys:write",
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "description": "The OIDC client_id."
+            },
+            "required": true,
+            "description": "The OIDC client_id.",
+            "name": "client_id",
+            "in": "path"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/McpSettings"
                 }
               }
             }
