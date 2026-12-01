@@ -53,6 +53,16 @@ With the connection set up, an [authentication policy](policies.md) can also:
 
 ## Protect the admin console with Access
 
-Put the admin console behind a Cloudflare Access application, then enter your **Zero Trust team name** and that application's **Access application AUD**. From then on, every admin console page checks the Access token, and requests that bypass Access are refused.
+Optional. Signing in to Zero Trust with FlareID doesn't need this - see [Cloudflare Access](cloudflare-access.md) for that.
 
-> Open the console through the Access-protected hostname before saving, or you could lock yourself out.
+With it on, every `/admin` page is refused unless the request came through one Cloudflare Access application, on top of FlareID's own sign-in. A stolen administrator password and second factor are then not enough: Access can also require a managed device or WARP, a location, or a low risk score.
+
+If FlareID is that application's login method, a visit goes: you open `/admin`, Access sends you to sign in with FlareID (its sign-in pages stay public), Access lets you through, and FlareID checks the Access token and its own session. You sign in once.
+
+Set it up in this order:
+
+1. In Zero Trust, add a self-hosted Access application for your FlareID hostname **with the path `admin`**. Protecting the whole hostname blocks FlareID's sign-in pages, and with them every app that signs in through FlareID.
+2. Allow your administrators in its policy, and give it a **second login method** as well as FlareID, such as a One-time PIN for a few admin emails. That is your way in if FlareID ever can't sign you in.
+3. Copy the application's **AUD tag** and your team name into **Integrations → Cloudflare One → Put the admin console behind Access**, then open the console *through* the Access application and save. FlareID refuses to save from a request that didn't come through it, so you can't lock yourself out.
+
+To turn it off, clear both fields and save.

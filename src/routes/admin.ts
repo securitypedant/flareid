@@ -3551,6 +3551,10 @@ admin.get(CFONE, async (c) => {
   const grantableGroups = (await c.env.DB.prepare("SELECT id, name FROM groups WHERE (rule IS NULL OR rule = '') AND (system IS NULL OR system = '') ORDER BY name").all<{ id: number; name: string }>()).results.filter((g) => !roleGroupSet.has(g.id));
   const statusByKey = new Map(status.map((s) => [s.key, s]));
   const ready = cfOneReady(config);
+  const accessEnforced = Boolean(config?.team && config.accessAud);
+  // Whether this very request carries an Access token (verified when the check is configured).
+  const viaAccess = accessEnforced ? Boolean(await accessJwtFor(config!, c.req.raw)) : Boolean(c.req.header("Cf-Access-Jwt-Assertion"));
+  const origin = c.env.ISSUER_URL || new URL(c.req.url).origin;
 
   return c.html(
     layout(
@@ -3562,33 +3566,78 @@ admin.get(CFONE, async (c) => {
       ${c.req.query("apps_synced") ? successBanner(`Access applications synced: ${escapeHtml(c.req.query("apps_synced")!)} pulled${Number(c.req.query("apps_removed")) ? `, ${escapeHtml(c.req.query("apps_removed")!)} removed` : ""}.`) : ""}
       ${c.req.query("error") ? `<p class="error">${escapeHtml(c.req.query("error") ?? "")}</p>` : ""}
       ${cardSection(`
-        ${integrationIntro("Connects this directory to Cloudflare One (Zero Trust). The API token needs <strong>Zero Trust: Edit</strong> on the account. Once the team name and an Access application's AUD are set, the admin console only answers requests that arrive through that Access application.")}
-        <form method="POST" action="${CFONE}">
-          <div class="field-row">
-            <div>
-              <label for="account_id">Account ID</label>
-              <input type="text" id="account_id" name="account_id" value="${escapeHtml(config?.accountId ?? "")}" placeholder="Cloudflare account id" />
-            </div>
-            <div>
-              <label for="api_token">API token</label>
-              <input type="password" id="api_token" name="api_token" value="" placeholder="${config?.apiToken ? "Stored - leave blank to keep" : "Zero Trust Edit token"}" autocomplete="off" />
-            </div>
+        <h2>Sign in to Zero Trust with FlareID</h2>
+        <p class="muted">To let people sign in to Access applications, Gateway and the Cloudflare One Client with their FlareID account and groups, add FlareID as a login method in Zero Trust. Nothing on this page is needed for that.</p>
+        <ol class="steps">
+          <li>Create the OIDC app here: <a href="/admin/apps/catalog/cloudflare-access">Applications &rarr; App catalog &rarr; Cloudflare Access</a>. It shows the client ID, secret and endpoint URLs to copy.</li>
+          <li>In the Zero Trust dashboard, go to <strong>Settings &rarr; Authentication &rarr; Login methods &rarr; Add new &rarr; OpenID Connect</strong> and paste them in. Its redirect URL (<code>https://&lt;team&gt;.cloudflareaccess.com/cdn-cgi/access/callback</code>) goes back into the FlareID app.</li>
+          <li>Use FlareID on your Access applications, and match on <code>email</code> or the <code>groups</code> claim in policies.</li>
+        </ol>
+        <p class="muted" style="margin-bottom:0;">Step by step: <a href="/docs/cloudflare-access" target="_blank" rel="noopener">Cloudflare Access guide</a>.</p>
+      `)}
+
+      <form method="POST" action="${CFONE}">
+      ${cardSection(`
+        <div class="row between" style="margin:0 0 6px; align-items:flex-start;">
+          <h2 style="margin:0;">Connect your Zero Trust account <span class="muted" style="font-weight:400;">(optional)</span></h2>
+          <span class="badge badge-status ${ready ? "badge-active" : "badge-neutral"}">${ready ? "Connected" : "Not connected"}</span>
+        </div>
+        <p class="muted">Lets FlareID read and write your Zero Trust configuration. With it, you can:</p>
+        <ul class="muted" style="margin:0 0 14px; padding-left:20px;">
+          <li>keep Gateway lists in step with FlareID groups (<strong>List sync</strong> below);</li>
+          <li>pull in your Access applications, so people see them on their Applications page and can be granted them through groups;</li>
+          <li>see each person's Zero Trust risk score and push the risk watchlist.</li>
+        </ul>
+        <div class="field-row">
+          <div>
+            <label for="account_id">Account ID</label>
+            <input type="text" id="account_id" name="account_id" value="${escapeHtml(config?.accountId ?? "")}" placeholder="Cloudflare account id" />
           </div>
+          <div>
+            <label for="api_token">API token</label>
+            <input type="password" id="api_token" name="api_token" value="" placeholder="${config?.apiToken ? "Stored - leave blank to keep" : "Zero Trust Edit token"}" autocomplete="off" />
+            <p class="muted" style="margin:-10px 0 0;">Needs <strong>Account &rarr; Zero Trust &rarr; Edit</strong>. Stored sealed, never shown again.</p>
+          </div>
+        </div>
+      `)}
+
+      ${cardSection(`
+        <details class="advanced"${accessEnforced || c.req.query("error") ? " open" : ""}>
+          <summary class="row between" style="margin:0; align-items:center;">
+            <h2 style="margin:0;">Put the admin console behind Access <span class="muted" style="font-weight:400;">(optional, advanced)</span></h2>
+            <span class="badge badge-status ${accessEnforced ? "badge-active" : "badge-neutral"}">${accessEnforced ? "Enforced" : "Off"}</span>
+          </summary>
+          <p class="muted" style="margin-top:12px;">With this on, every <code>/admin</code> page is refused unless the request came through one Cloudflare Access application, on top of FlareID's own sign-in. A stolen administrator password and second factor are then not enough on their own: Access can also require a managed device or WARP, a country or IP range, or a low risk score before the console is reached.</p>
+          <h3>How a visit works</h3>
+          <ol class="steps">
+            <li>You open <code>${escapeHtml(origin)}/admin</code>; Access intercepts and sends you to its login method.</li>
+            <li>If that login method is FlareID, you sign in on FlareID's own pages (they stay public) and Access lets you through.</li>
+            <li>FlareID checks the Access token on every console request, then its own session &mdash; already there from the sign-in, so you sign in once.</li>
+          </ol>
+          <h3>Set it up in this order</h3>
+          <ol class="steps">
+            <li>In Zero Trust, add a <strong>self-hosted Access application</strong> for <code>${escapeHtml(new URL(origin).host)}</code> with the path <code>admin</code>. <strong>Only the path</strong>: protecting the whole hostname blocks FlareID's sign-in pages, and with them every app that signs in through FlareID.</li>
+            <li>Allow your administrators in its policy, and give it a <strong>second login method</strong> as well as FlareID &mdash; a One-time PIN for a few admin emails is enough. If FlareID ever can't sign you in, that is your way back in.</li>
+            <li>Copy the application's <strong>AUD tag</strong> (Overview tab) and your team name, then reopen this page <em>through</em> the Access application and save. FlareID refuses to save unless this request arrived through it, so you can't lock yourself out.</li>
+          </ol>
+          <p class="${viaAccess ? "" : "muted"}" style="margin:0 0 12px;">${viaAccess ? "&#10003; This request came through Cloudflare Access." : "This request did not come through Cloudflare Access."}</p>
           <div class="field-row">
             <div>
               <label for="team">Zero Trust team name</label>
               <input type="text" id="team" name="team" value="${escapeHtml(config?.team ?? "")}" placeholder="yourteam" />
-              <p class="muted" style="margin:4px 0 0;">From <code>https://<strong>yourteam</strong>.cloudflareaccess.com</code>.</p>
+              <p class="muted" style="margin:-10px 0 0;">From <code>https://<strong>yourteam</strong>.cloudflareaccess.com</code>.</p>
             </div>
             <div>
-              <label for="access_aud">Access application AUD</label>
-              <input type="text" id="access_aud" name="access_aud" value="${escapeHtml(config?.accessAud ?? "")}" placeholder="Application protecting this console" />
-              <p class="muted" style="margin:4px 0 0;">With a team and AUD set, every console page verifies the Access JWT &mdash; open the console through Access before saving, or you could lock yourself out.</p>
+              <label for="access_aud">Access application AUD tag</label>
+              <input type="text" id="access_aud" name="access_aud" value="${escapeHtml(config?.accessAud ?? "")}" placeholder="64 hexadecimal characters" />
+              <p class="muted" style="margin:-10px 0 0;">Clear both fields and save to turn the check off.</p>
             </div>
           </div>
-          <div class="form-actions end"><button class="primary" type="submit">Save</button></div>
-        </form>
+        </details>
       `)}
+      <div class="form-actions end" style="margin:0 0 18px;"><button class="primary" type="submit">Save</button></div>
+      </form>
+
       ${cardSection(`
         <h2>List sync</h2>
         <p class="muted">Keeps Cloudflare One gateway lists in step with the directory, so Gateway and Access policies can reference them. A group's own sync switch is on its page under Groups.</p>
@@ -3699,12 +3748,23 @@ admin.get(CFONE, async (c) => {
 
 admin.post(CFONE, async (c) => {
   const body = await c.req.parseBody({ all: true });
+  const team = String(body.team ?? "").trim();
+  const accessAud = String(body.access_aud ?? "").trim();
+  // Turning the console check on (or changing it) from a request that didn't
+  // come through that Access application would lock everyone out of the
+  // console - refuse instead. Clearing the fields is always allowed.
+  if (team && accessAud && !(await accessJwtFor({ ...((await getCfOne(c.env)) ?? { accountId: "", apiToken: "" }), team, accessAud }, c.req.raw))) {
+    return c.redirect(
+      `${CFONE}?error=${encodeURIComponent(`Not saved: this request didn't come through the Access application with that AUD tag for team "${team}". Open the console through that Access application, then save again - otherwise everyone would be locked out of the console.`)}`,
+      302
+    );
+  }
   try {
     await saveCfOne(c.env, {
       accountId: String(body.account_id ?? "").trim(),
       apiToken: String(body.api_token ?? "").trim() || undefined,
-      team: String(body.team ?? "").trim(),
-      accessAud: String(body.access_aud ?? "").trim(),
+      team,
+      accessAud,
     });
     const lists = LIST_SYNCS.map((l) => l.key).filter((k) => body[`list_${k}`] === "1");
     if (Object.keys(body).some((k) => k.startsWith("list_"))) await setEnabledListSyncs(c.env, lists);

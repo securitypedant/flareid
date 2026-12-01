@@ -324,3 +324,27 @@ describe("console and API", () => {
     expect(await memberOf(group!.id, (await env.DB.prepare("SELECT id FROM users WHERE username = 'ada'").first<{ id: number }>())!.id)).toBeNull();
   });
 });
+
+describe("putting the console behind Access", () => {
+  it("refuses to save a team + AUD from a request that didn't come through Access, and explains the page", async () => {
+    await bootstrapInstance({ domain: "horizon.test" });
+    const cookie = await adminCookie();
+    const page = await (await SELF.fetch(`${BASE}/admin/integrations/cf-one`, { headers: { Cookie: cookie } })).text();
+    expect(page).toContain("Sign in to Zero Trust with FlareID");
+    expect(page).toContain("Put the admin console behind Access");
+    expect(page).toContain("This request did not come through Cloudflare Access.");
+
+    const saved = await SELF.fetch(`${BASE}/admin/integrations/cf-one`, {
+      method: "POST",
+      headers: { ...FORM, Cookie: cookie },
+      body: new URLSearchParams({ account_id: "acct-1", team: "team", access_aud: "a".repeat(64) }).toString(),
+      redirect: "manual",
+    });
+    expect(saved.headers.get("Location")).toContain("error=");
+    expect(decodeURIComponent(saved.headers.get("Location")!)).toContain("locked out");
+    const config = await getCfOne(env);
+    expect(config?.accessAud ?? "").toBe("");
+    // The console still answers: nothing was enforced.
+    expect((await SELF.fetch(`${BASE}/admin/integrations/cf-one`, { headers: { Cookie: cookie } })).status).toBe(200);
+  });
+});

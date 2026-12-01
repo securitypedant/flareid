@@ -609,6 +609,14 @@ const STYLES = `
   .app-grid { list-style: none; padding: 0; margin: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 12px; }
   .app-tile > a, .app-tile > div { display: block; height: 100%; min-height: 112px; box-sizing: border-box; border: 1px solid var(--fi-line); border-radius: var(--fi-radius); padding: 14px; background: var(--fi-surface-2); color: var(--fi-body); text-decoration: none; overflow: hidden; transition: border-color 0.12s, transform 0.12s; }
   .app-tile > a:hover { border-color: var(--fi-accent); transform: translateY(-1px); }
+  /* Numbered how-to steps inside a card */
+  ol.steps { margin: 6px 0 14px; padding-left: 22px; color: var(--fi-body); }
+  ol.steps li { margin: 0 0 6px; line-height: 1.5; }
+  /* A collapsible advanced section whose summary is the card heading */
+  details.advanced > summary { cursor: pointer; list-style: none; }
+  details.advanced > summary::-webkit-details-marker { display: none; }
+  details.advanced > summary h2::before { content: "\\25B8"; display: inline-block; width: 1em; color: var(--fi-muted); transition: transform 0.12s; }
+  details.advanced[open] > summary h2::before { transform: rotate(90deg); }
   /* Icon row actions (Iconoir) */
   .icon { display: block; flex-shrink: 0; }
   .icon-btn {
