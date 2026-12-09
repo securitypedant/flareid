@@ -1,0 +1,304 @@
+{
+  "version": 1,
+  "mode": "merge",
+  "groups": [
+    {
+      "name": "Engineering",
+      "description": "Builds and runs the product"
+    },
+    {
+      "name": "Finance",
+      "description": "Money in, money out"
+    },
+    {
+      "name": "Sales",
+      "description": "Customers and revenue"
+    },
+    {
+      "name": "Executives",
+      "description": "The leadership team"
+    },
+    {
+      "name": "All Employees",
+      "description": "Every full-time employee - dynamic, by employment type",
+      "rule": "{\"all\": [{\"field\": \"employment_type\", \"op\": \"eq\", \"value\": \"full_time\"}]}"
+    }
+  ],
+  "users": [
+    {
+      "username": "avery.chen",
+      "given_name": "Avery",
+      "family_name": "Chen",
+      "display_name": "Avery Chen",
+      "job_title": "Chief Executive Officer",
+      "department": "Executive",
+      "employee_number": "E0001",
+      "employment_type": "full_time",
+      "employment_status": "active",
+      "location": "New York",
+      "status": "active",
+      "groups": [
+        "Executives"
+      ]
+    },
+    {
+      "username": "jordan.patel",
+      "given_name": "Jordan",
+      "family_name": "Patel",
+      "display_name": "Jordan Patel",
+      "job_title": "Chief Financial Officer",
+      "department": "Finance",
+      "employee_number": "E0002",
+      "employment_type": "full_time",
+      "employment_status": "active",
+      "location": "Austin",
+      "status": "active",
+      "groups": [
+        "Finance",
+        "Executives"
+      ],
+      "manager": "avery.chen"
+    },
+    {
+      "username": "sam.okafor",
+      "given_name": "Sam",
+      "family_name": "Okafor",
+      "display_name": "Sam Okafor",
+      "job_title": "VP Engineering",
+      "department": "Engineering",
+      "employee_number": "E0003",
+      "employment_type": "full_time",
+      "employment_status": "active",
+      "location": "Remote",
+      "status": "active",
+      "groups": [
+        "Engineering",
+        "Executives"
+      ],
+      "manager": "avery.chen"
+    },
+    {
+      "username": "riley.garcia",
+      "given_name": "Riley",
+      "family_name": "Garcia",
+      "display_name": "Riley Garcia",
+      "job_title": "VP Sales",
+      "department": "Sales",
+      "employee_number": "E0004",
+      "employment_type": "full_time",
+      "employment_status": "active",
+      "location": "London",
+      "status": "active",
+      "groups": [
+        "Sales",
+        "Executives"
+      ],
+      "manager": "avery.chen"
+    },
+    {
+      "username": "morgan.lee",
+      "given_name": "Morgan",
+      "family_name": "Lee",
+      "display_name": "Morgan Lee",
+      "job_title": "Staff Engineer",
+      "department": "Engineering",
+      "employee_number": "E0005",
+      "employment_type": "full_time",
+      "employment_status": "active",
+      "location": "New York",
+      "status": "active",
+      "groups": [
+        "Engineering"
+      ],
+      "manager": "sam.okafor"
+    },
+    {
+      "username": "casey.nguyen",
+      "given_name": "Casey",
+      "family_name": "Nguyen",
+      "display_name": "Casey Nguyen",
+      "job_title": "Software Engineer",
+      "department": "Engineering",
+      "employee_number": "E0006",
+      "employment_type": "full_time",
+      "employment_status": "active",
+      "location": "Austin",
+      "status": "active",
+      "groups": [
+        "Engineering"
+      ],
+      "manager": "sam.okafor"
+    },
+    {
+      "username": "taylor.brooks",
+      "given_name": "Taylor",
+      "family_name": "Brooks",
+      "display_name": "Taylor Brooks",
+      "job_title": "Software Engineer",
+      "department": "Engineering",
+      "employee_number": "E0007",
+      "employment_type": "full_time",
+      "employment_status": "active",
+      "location": "Remote",
+      "status": "active",
+      "groups": [
+        "Engineering"
+      ],
+      "manager": "sam.okafor"
+    },
+    {
+      "username": "alex.kim",
+      "given_name": "Alex",
+      "family_name": "Kim",
+      "display_name": "Alex Kim",
+      "job_title": "Site Reliability Engineer",
+      "department": "Engineering",
+      "employee_number": "E0008",
+      "employment_type": "full_time",
+      "employment_status": "active",
+      "location": "London",
+      "status": "active",
+      "groups": [
+        "Engineering"
+      ],
+      "manager": "sam.okafor"
+    },
+    {
+      "username": "jamie.rossi",
+      "given_name": "Jamie",
+      "family_name": "Rossi",
+      "display_name": "Jamie Rossi",
+      "job_title": "Financial Analyst",
+      "department": "Finance",
+      "employee_number": "E0009",
+      "employment_type": "full_time",
+      "employment_status": "active",
+      "location": "New York",
+      "status": "active",
+      "groups": [
+        "Finance"
+      ],
+      "manager": "jordan.patel"
+    },
+    {
+      "username": "drew.martin",
+      "given_name": "Drew",
+      "family_name": "Martin",
+      "display_name": "Drew Martin",
+      "job_title": "Accountant",
+      "department": "Finance",
+      "employee_number": "E0010",
+      "employment_type": "full_time",
+      "employment_status": "active",
+      "location": "Austin",
+      "status": "active",
+      "groups": [
+        "Finance"
+      ],
+      "manager": "jordan.patel"
+    },
+    {
+      "username": "quinn.adams",
+      "given_name": "Quinn",
+      "family_name": "Adams",
+      "display_name": "Quinn Adams",
+      "job_title": "Account Executive",
+      "department": "Sales",
+      "employee_number": "E0011",
+      "employment_type": "full_time",
+      "employment_status": "active",
+      "location": "Remote",
+      "status": "active",
+      "groups": [
+        "Sales"
+      ],
+      "manager": "riley.garcia"
+    },
+    {
+      "username": "reese.walker",
+      "given_name": "Reese",
+      "family_name": "Walker",
+      "display_name": "Reese Walker",
+      "job_title": "Account Executive",
+      "department": "Sales",
+      "employee_number": "E0012",
+      "employment_type": "full_time",
+      "employment_status": "active",
+      "location": "London",
+      "status": "active",
+      "groups": [
+        "Sales"
+      ],
+      "manager": "riley.garcia"
+    },
+    {
+      "username": "skyler.hughes",
+      "given_name": "Skyler",
+      "family_name": "Hughes",
+      "display_name": "Skyler Hughes",
+      "job_title": "Sales Engineer",
+      "department": "Sales",
+      "employee_number": "E0013",
+      "employment_type": "full_time",
+      "employment_status": "active",
+      "location": "New York",
+      "status": "active",
+      "groups": [
+        "Sales",
+        "Engineering"
+      ],
+      "manager": "riley.garcia"
+    },
+    {
+      "username": "parker.diaz",
+      "given_name": "Parker",
+      "family_name": "Diaz",
+      "display_name": "Parker Diaz",
+      "job_title": "IT Administrator",
+      "department": "Engineering",
+      "employee_number": "E0014",
+      "employment_type": "full_time",
+      "employment_status": "active",
+      "location": "Austin",
+      "status": "active",
+      "groups": [
+        "Engineering"
+      ],
+      "manager": "sam.okafor"
+    },
+    {
+      "username": "emerson.fox",
+      "given_name": "Emerson",
+      "family_name": "Fox",
+      "display_name": "Emerson Fox",
+      "job_title": "Contract Designer",
+      "department": "Engineering",
+      "employee_number": "E0015",
+      "employment_type": "contractor",
+      "employment_status": "active",
+      "location": "Remote",
+      "status": "active",
+      "groups": [
+        "Engineering"
+      ],
+      "manager": "sam.okafor"
+    },
+    {
+      "username": "rowan.price",
+      "given_name": "Rowan",
+      "family_name": "Price",
+      "display_name": "Rowan Price",
+      "job_title": "Sales Intern",
+      "department": "Sales",
+      "employee_number": "E0016",
+      "employment_type": "contractor",
+      "employment_status": "active",
+      "location": "London",
+      "status": "active",
+      "groups": [
+        "Sales"
+      ],
+      "manager": "riley.garcia"
+    }
+  ]
+}

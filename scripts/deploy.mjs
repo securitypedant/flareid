@@ -370,7 +370,68 @@ Secrets        ${[isNew.bootstrap && "BOOTSTRAP_TOKEN", isNew.kek && "KEY_ENCRYP
     reach = await waitForIssuer(url);
     detail(reach === "ok" ? "discovery document served" : reach === "access" ? "blocked by Cloudflare Access (error 1050)" : "no answer yet");
   }
-  summary(url || "https://<worker>.<subdomain>.workers.dev", bootstrapToken, reach, Boolean(a.hostname));
+  const prepared = bootstrapToken && reach === "ok" ? await prepareTerraform(url, bootstrapToken, account.id) : null;
+  summary(url || "https://<worker>.<subdomain>.workers.dev", prepared ? "" : bootstrapToken, reach, Boolean(a.hostname));
+  if (prepared) {
+    blank();
+    lines(`----------------------------------------------------------------------
+Setup is complete. Sign in at ${url}/login as ${prepared.upn}
+with this password (shown once; you enrol a second factor first):
+
+  ${prepared.password}
+
+examples/terraform-access/terraform.tfvars is written (gitignored). Next:
+
+  cd examples/terraform-access && terraform init && terraform apply
+----------------------------------------------------------------------`);
+  }
+}
+
+/**
+ * Optional last step, for the Terraform example (examples/terraform-access,
+ * step 2): completes first-run setup with the fresh bootstrap token, mints an
+ * API key for Terraform - the bootstrap token stops working once setup is
+ * done - and writes the example's terraform.tfvars (gitignored).
+ */
+async function prepareTerraform(url, bootstrapToken, accountId) {
+  if (YES ? process.env.FLAREID_PREPARE_TERRAFORM !== "1" : !(await confirm("Finish setup now and prepare the Terraform example (Zero Trust + sample directory)?", false))) return null;
+  const env = process.env;
+  const domain = YES ? env.FLAREID_PRIMARY_DOMAIN || "" : await ask("Primary domain for sign-in names", { def: env.FLAREID_PRIMARY_DOMAIN || "example.com", help: "ada.lee signs in as ada.lee@<domain>." });
+  const admin = YES ? env.FLAREID_ADMIN_USERNAME || "admin" : await ask("Administrator username", { def: "admin" });
+  const team = YES ? env.CLOUDFLARE_TEAM_NAME || "" : await ask("Zero Trust team name", { help: "From https://<team>.cloudflareaccess.com", validate: (v) => (/^[a-z0-9-]+$/.test(v) ? "" : "Letters, digits and dashes.") });
+  if (!domain || !team) {
+    warn("Skipping the Terraform hand-off: a primary domain and a team name are needed.");
+    return null;
+  }
+  const call = async (path, body, token = bootstrapToken) => {
+    const res = await fetch(`${url}${path}`, { method: "POST", headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" }, body: JSON.stringify(body) });
+    const json = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(`${path} answered HTTP ${res.status}: ${json.message ?? json.error ?? ""}`);
+    return json;
+  };
+  try {
+    log("First-run setup");
+    const setup = await call("/api/v1/setup", { domain, admin: { username: admin }, complete: false });
+    const key = await call("/api/v1/api-keys", { name: "terraform-example", scopes: ["admin"] });
+    await call("/api/v1/setup", { complete: true });
+    const tfvars = join(ROOT, "examples", "terraform-access", "terraform.tfvars");
+    writeFileSync(
+      tfvars,
+      `# Written by npm run deploy:cli - gitignored. See terraform.tfvars.example for the options.
+flareid_base_url      = ${JSON.stringify(url)}
+flareid_api_key       = ${JSON.stringify(key.token)}
+cloudflare_account_id = ${JSON.stringify(accountId)}
+cloudflare_team_name  = ${JSON.stringify(team)}
+sample_password       = ${JSON.stringify(`Demo-${randomBytes(6).toString("hex")}-1`)}
+`,
+      { mode: 0o600 }
+    );
+    detail(`administrator ${setup.admin?.upn}, API key "terraform-example", ${tfvars.replace(ROOT + "/", "")}`);
+    return { upn: setup.admin?.upn ?? `${admin}@${domain}`, password: setup.admin?.password ?? "(the one you set)" };
+  } catch (e) {
+    warn(`Could not finish setup: ${e instanceof Error ? e.message : String(e)}. Open ${url}/setup instead.`);
+    return null;
+  }
 }
 
 function summary(url, bootstrapToken, reach, custom) {

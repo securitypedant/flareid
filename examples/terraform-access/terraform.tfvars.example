@@ -1,8 +1,15 @@
+# Copy to terraform.tfvars (gitignored), or let `npm run deploy:cli` write it
+# for you at the end of an install (README.md, step 1).
 flareid_base_url      = "https://idp.example.com"
-flareid_api_key       = "flk_…"                 # Admin → Integrations; needs oidc+scim read/write
-cloudflare_account_id = "…"
-cloudflare_team_name  = "your-team"
+flareid_api_key       = "flareid_sk_..."   # Admin -> Integrations -> API keys; scope "admin"
+cloudflare_account_id = "..."
+cloudflare_team_name  = "your-team"        # https://your-team.cloudflareaccess.com
 
-# Optional demo application:
-# example_app_domain   = "app.example.com"
-# example_email_domain = "example.com"
+# The sample company: 16 people in Engineering, Finance, Sales and Executives.
+# Point directory_file at your own bundle instead, or keep the sample.
+# directory_file   = "directory.example.json"
+# sample_password  = "Choose-A-Demo-Password-1"   # everyone imported gets it
+
+# Optional demo application, allowed to the Engineering group:
+# example_app_domain = "app.example.com"
+# example_app_groups = ["FlareID: Engineering"]

@@ -36,8 +36,44 @@ variable "example_app_name" {
   default     = "FlareID demo app"
 }
 
-variable "example_email_domain" {
+
+variable "directory_file" {
   type        = string
-  default     = "example.com"
-  description = "Email domain the example Access policy allows. Adjust to your directory."
+  default     = "directory.example.json"
+  description = "Directory bundle to import (users, groups, managers) - the JSON POST /api/v1/directory/import takes. The sample company is directory.example.json."
+}
+
+variable "directory_domain" {
+  type        = string
+  default     = ""
+  description = "Domain imported usernames sign in with (ada.lee -> ada.lee@<domain>). Empty: FlareID's primary domain from setup."
+}
+
+variable "sample_password" {
+  type        = string
+  default     = ""
+  sensitive   = true
+  description = "If set, every imported person gets this password, so the example can be signed in to at once. Leave empty for a real directory (people then sign in via invitation or reset)."
+}
+
+variable "access_groups" {
+  type        = map(string)
+  description = "Access groups to create: Access group name => FlareID group name (matched on the groups claim)."
+  default = {
+    "FlareID: All Employees" = "All Employees"
+    "FlareID: Engineering"   = "Engineering"
+    "FlareID: Finance"       = "Finance"
+    "FlareID: Sales"         = "Sales"
+    "FlareID: Executives"    = "Executives"
+  }
+}
+
+variable "example_app_groups" {
+  type        = list(string)
+  default     = ["FlareID: Engineering"]
+  description = "Keys of access_groups the example application allows."
+  validation {
+    condition     = length(var.example_app_groups) > 0
+    error_message = "List at least one access_groups key."
+  }
 }

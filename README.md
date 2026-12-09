@@ -316,8 +316,11 @@ under **Admin → Integrations** makes group names appear in the policy builder,
 but is not required for group matching to work.
 
 The whole of this can be done over the API instead - see
-[docs/api.md](docs/api.md) - or declaratively in one `terraform apply` with
-[examples/terraform-access](examples/terraform-access/).
+[docs/api.md](docs/api.md) - or declaratively with
+[examples/terraform-access](examples/terraform-access/): `npm run deploy:cli`
+then one `terraform apply` gives a complete, working setup - FlareID as the
+Zero Trust login method with SCIM, Access groups, a sample application and a
+sixteen-person sample company to sign in as.
 
 ## Roadmap
 

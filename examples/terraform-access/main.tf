@@ -1,4 +1,5 @@
-# Wires FlareID into Cloudflare Access end to end in one apply:
+# Wires a deployed FlareID into Cloudflare Zero Trust end to end, and seeds it
+# with a directory, in one apply (step 2 of 2 - README.md):
 #
 #   1. Generates the OIDC client_id / client_secret here, so the same values
 #      can be handed to both sides (nothing has to flow back).
@@ -8,10 +9,14 @@
 #      enabled, which yields a scim_base_url and a generated secret.
 #   4. Points FlareID's outbound SCIM at that endpoint, so users and groups
 #      flow into Access and group names appear in the policy builder.
-#   5. Optionally creates an Access application gated by the IdP.
+#   5. Imports a directory - users, groups, managers - from a JSON bundle
+#      (directory.example.json by default), again whenever the file changes.
+#   6. Creates Access groups that match FlareID groups by the groups claim.
+#   7. Optionally creates an Access application allowed to some of them.
 #
 # FlareID has no Terraform provider, so the FlareID side uses the generic
-# Mastercard/restapi provider against its REST API.
+# Mastercard/restapi provider against its REST API, and the import a small
+# local-exec (curl) because it is a POST with no resource to read back.
 
 terraform {
   required_providers {
@@ -125,6 +130,53 @@ resource "restapi_object" "flareid_scim" {
   })
 }
 
+# --- Directory: users, groups and managers from a bundle --------------------
+# The bundle is the same JSON /api/v1/directory/import takes (docs/api.md).
+# Import is idempotent ("merge" by default): re-applying changes nothing, and
+# editing the file re-imports it. With sample_password set, every imported
+# person gets it, so the example can be signed in to straight away.
+locals {
+  bundle_raw = jsondecode(file(var.directory_file))
+  bundle = merge(local.bundle_raw, var.sample_password == "" ? {} : {
+    users = [for u in local.bundle_raw.users : merge(u, { password = var.sample_password })]
+  }, var.directory_domain == "" ? {} : { domain = var.directory_domain })
+}
+
+resource "terraform_data" "directory" {
+  triggers_replace = sha256(jsonencode(local.bundle))
+  # SCIM first, so the import is pushed to Access as it lands.
+  depends_on = [restapi_object.flareid_scim]
+
+  provisioner "local-exec" {
+    interpreter = ["/bin/sh", "-c"]
+    command     = <<-EOT
+      printf '%s' "$BUNDLE" | curl -fsS -X POST "$FLAREID_URL/api/v1/directory/import" \
+        -H "Authorization: Bearer $FLAREID_KEY" -H "Content-Type: application/json" --data-binary @- >/dev/null
+    EOT
+    environment = {
+      FLAREID_URL = var.flareid_base_url
+      FLAREID_KEY = var.flareid_api_key
+      BUNDLE      = jsonencode(local.bundle)
+    }
+  }
+}
+
+# --- Access groups, matched on FlareID's groups claim at sign-in ------------
+# These work on the very first login (no SCIM sync needed): Access reads the
+# groups claim FlareID puts in the id_token.
+resource "cloudflare_zero_trust_access_group" "flareid" {
+  for_each   = var.access_groups
+  account_id = var.cloudflare_account_id
+  name       = each.key
+  include = [{
+    oidc = {
+      claim_name           = "groups"
+      claim_value          = each.value
+      identity_provider_id = cloudflare_zero_trust_access_identity_provider.flareid.id
+    }
+  }]
+}
+
 # --- Optional: an example Access application behind the new IdP -------------
 resource "cloudflare_zero_trust_access_application" "example" {
   count                     = var.example_app_domain == "" ? 0 : 1
@@ -136,9 +188,9 @@ resource "cloudflare_zero_trust_access_application" "example" {
   allowed_idps              = [cloudflare_zero_trust_access_identity_provider.flareid.id]
   auto_redirect_to_identity = true
   policies = [{
-    name       = "Allow ${var.example_email_domain}"
+    name       = "FlareID: ${join(", ", var.example_app_groups)}"
     decision   = "allow"
     precedence = 1
-    include    = [{ email_domain = { domain = var.example_email_domain } }]
+    include    = [for g in var.example_app_groups : { group = { id = cloudflare_zero_trust_access_group.flareid[g].id } }]
   }]
 }
