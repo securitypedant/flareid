@@ -4,6 +4,27 @@ Notable changes to FlareID. This project follows [semantic
 versioning](https://semver.org/) from v1.0.0 onward; until then, minor versions
 may break things.
 
+## [4.20.0] - 2026-12-09
+
+### Added
+- **One-apply deployment in the Terraform example** (`deploy_flareid = true`
+  in `examples/terraform-access`), as Horizon Inc does it. Terraform:
+  - generates the bootstrap token and the admin password;
+  - deploys FlareID with the installer, handing that token in;
+  - runs first-run setup, creating the administrator and the API key it then
+    uses;
+  - continues with the Zero Trust login method and SCIM, the sample
+    directory, the Access groups and the optional sample app.
+  `terraform output -raw admin_password` gives the admin password. The
+  two-step path is unchanged.
+- `POST /api/v1/setup` accepts `api_key: { name, token, scopes }`, which
+  creates an API key whose token the caller supplies (`flareid_sk_` + 32 or
+  more characters). The key is stored hashed, the same token is never
+  created twice, and the call needs the bootstrap token or `*`. This is for
+  automation that must know the key before FlareID exists.
+- `scripts/deploy.mjs` uses `FLAREID_BOOTSTRAP_TOKEN` on a first install
+  instead of generating one.
+
 ## [4.19.0] - 2026-12-09
 
 ### Added
