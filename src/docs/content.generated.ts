@@ -136,6 +136,10 @@ export const DOCS_NAV: DocSection[] = [
         "title": "Policies and second factors"
       },
       {
+        "slug": "mfa-automation",
+        "title": "Require MFA from automation"
+      },
+      {
         "slug": "roles",
         "title": "Admin roles"
       },
@@ -920,6 +924,31 @@ export const DOCS_PAGES: Record<string, DocPage> = {
       "create-a-policy",
       "second-factors",
       "what-people-see"
+    ]
+  },
+  "mfa-automation": {
+    "slug": "mfa-automation",
+    "title": "Require MFA from automation",
+    "description": "Set up multi-factor authentication for a group without touching the console: bind the group to a policy that requires a second factor, and give people an authenticator app secret that FlareID generates. Useful for labs, demos and scripted installs.",
+    "headings": [
+      {
+        "id": "1-require-a-second-factor-for-a-group",
+        "text": "1. Require a second factor for a group"
+      },
+      {
+        "id": "2-give-someone-an-authenticator-app",
+        "text": "2. Give someone an authenticator app"
+      },
+      {
+        "id": "check-and-reset",
+        "text": "Check and reset"
+      }
+    ],
+    "html": "<p>Set up multi-factor authentication for a group without touching the console: bind the group to a policy that requires a second factor, and give people an authenticator app secret that FlareID generates. Useful for labs, demos and scripted installs.</p>\n<p>Everything here needs an <a href=\"/docs/api\">API key</a> with the <code>admin</code> scope.</p>\n<h2 id=\"1-require-a-second-factor-for-a-group\"><a class=\"docs-anchor\" href=\"#1-require-a-second-factor-for-a-group\" aria-hidden=\"true\" tabindex=\"-1\">#</a>1. Require a second factor for a group</h2>\n<pre><code class=\"language-sh\">curl -X POST https://idp.example.com/api/v1/security/policies \\\n  -H &quot;Authorization: Bearer $KEY&quot; -H &quot;Content-Type: application/json&quot; \\\n  -d &#39;{&quot;name&quot;:&quot;IT Admins need MFA&quot;,&quot;requirement&quot;:&quot;mfa&quot;,&quot;priority&quot;:10,&quot;groups&quot;:[&quot;IT Admins&quot;]}&#39;\n</code></pre>\n<ul>\n<li>The call is safe to repeat. If a policy with that name exists, it&#39;s updated instead: the fields you send change, and <code>groups</code> replaces the groups it applies to.</li>\n<li>Lower <code>priority</code> wins when several policies match someone.</li>\n<li><code>GET /api/v1/security/policies</code> lists them, with each policy&#39;s groups by name and id.</li>\n</ul>\n<p>From now on, everyone in <strong>IT Admins</strong> needs a second factor at sign-in. See <a href=\"/docs/policies\">Policies</a>.</p>\n<h2 id=\"2-give-someone-an-authenticator-app\"><a class=\"docs-anchor\" href=\"#2-give-someone-an-authenticator-app\" aria-hidden=\"true\" tabindex=\"-1\">#</a>2. Give someone an authenticator app</h2>\n<pre><code class=\"language-sh\">curl -X POST https://idp.example.com/api/v1/users/itadmin/factors/totp \\\n  -H &quot;Authorization: Bearer $KEY&quot;\n</code></pre>\n<pre><code class=\"language-json\">{ &quot;factor_id&quot;: &quot;totp&quot;, &quot;secret&quot;: &quot;JBSWY3DP...&quot;, &quot;otpauth_uri&quot;: &quot;otpauth://totp/...&quot;, &quot;rotated&quot;: false }\n</code></pre>\n<ul>\n<li><strong>The secret is shown once.</strong> Turn <code>otpauth_uri</code> into a QR code, or type the secret into any authenticator app (standard 6-digit, 30-second codes).</li>\n<li><strong>It works like a self-enrolled authenticator.</strong> At the next sign-in, the person enters their password and then a code.</li>\n<li><strong>Calling it again replaces the secret.</strong> The old one stops working; that&#39;s the way to get a new one, because secrets can&#39;t be read back.</li>\n<li><strong>Their sessions are signed out</strong>, as after any credential change.</li>\n</ul>\n<h2 id=\"check-and-reset\"><a class=\"docs-anchor\" href=\"#check-and-reset\" aria-hidden=\"true\" tabindex=\"-1\">#</a>Check and reset</h2>\n<ul>\n<li><code>GET /api/v1/users/itadmin/factors</code> lists the person&#39;s second factors, never secrets (needs only <code>users:read</code>).</li>\n<li><code>DELETE /api/v1/users/itadmin/factors/totp</code> removes the authenticator. If a policy still requires a second factor, they enrol one at their next sign-in.</li>\n</ul>\n<p>SMS codes and security questions can&#39;t be set up this way: they need a verified phone number or the person&#39;s own answers.</p>",
+    "ids": [
+      "1-require-a-second-factor-for-a-group",
+      "2-give-someone-an-authenticator-app",
+      "check-and-reset"
     ]
   },
   "roles": {

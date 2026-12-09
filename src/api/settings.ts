@@ -818,11 +818,11 @@ defineRoute(
 // ---------------------------------------------------------------------------
 
 const PolicySchema = z
-  .object({ id: z.number(), name: z.string(), description: z.string(), requirement: z.enum(["password", "mfa"]), priority: z.number(), is_default: z.boolean(), groups: z.array(z.string()), apps: z.array(z.object({ kind: z.enum(["oidc", "saml"]), id: z.number(), name: z.string() })).openapi({ description: "Apps bound to this policy on their Policies tab." }), device_cert: z.boolean(), max_risk: z.string() })
+  .object({ id: z.number(), name: z.string(), description: z.string(), requirement: z.enum(["password", "mfa"]), priority: z.number(), is_default: z.boolean(), groups: z.array(z.string()), group_ids: z.array(z.number()).openapi({ description: "The same groups, by id." }), apps: z.array(z.object({ kind: z.enum(["oidc", "saml"]), id: z.number(), name: z.string() })).openapi({ description: "Apps bound to this policy on their Policies tab." }), device_cert: z.boolean(), max_risk: z.string() })
   .openapi("AuthPolicy");
 
 async function policiesJson(env: Env) {
-  return (await listPolicies(env)).map((p) => ({ id: p.id, name: p.name, description: p.description, requirement: p.requirement, priority: p.priority, is_default: p.is_default === 1, groups: p.groups.map((g) => g.name), apps: p.apps, device_cert: p.device_cert === 1, max_risk: p.max_risk }));
+  return (await listPolicies(env)).map((p) => ({ id: p.id, name: p.name, description: p.description, requirement: p.requirement, priority: p.priority, is_default: p.is_default === 1, groups: p.groups.map((g) => g.name), group_ids: p.groups.map((g) => g.id), apps: p.apps, device_cert: p.device_cert === 1, max_risk: p.max_risk }));
 }
 
 const PolicyWrite = {
@@ -840,9 +840,36 @@ defineRoute(
 );
 
 defineRoute(
-  { method: "post", path: "/api/v1/security/policies", tag: "Security", permission: "security:write", summary: "Create an authentication policy", body: z.object({ name: z.string(), ...PolicyWrite }), status: 201, response: PolicySchema },
+  {
+    method: "post",
+    path: "/api/v1/security/policies",
+    tag: "Security",
+    permission: "security:write",
+    summary: "Create an authentication policy",
+    description: "Idempotent on `name`: when a policy of that name exists, it is updated instead (200) - supplied fields change, the rest keep their values, and `groups` replaces its group bindings - so automation can re-run safely.",
+    body: z.object({ name: z.string(), ...PolicyWrite }),
+    status: 201,
+    response: PolicySchema,
+  },
   async (c) => {
     const body = await readJson<{ name: string; description?: string; requirement?: string; priority?: number; groups?: string[]; device_cert?: boolean; max_risk?: string }>(c);
+    const existing = (await policiesJson(c.env)).find((p) => p.name === String(body.name ?? "").trim());
+    if (existing) {
+      await updatePolicy(
+        apiCtx(c),
+        existing.id,
+        normalizePolicy({
+          name: existing.name,
+          description: body.description ?? existing.description,
+          requirement: body.requirement ?? existing.requirement,
+          priority: body.priority ?? existing.priority,
+          groupIds: await groupIdsByName(c.env, body.groups ?? existing.groups),
+          deviceCert: body.device_cert ?? existing.device_cert,
+          maxRisk: body.max_risk ?? existing.max_risk,
+        })
+      );
+      return c.json((await policiesJson(c.env)).find((p) => p.id === existing.id));
+    }
     const id = await createPolicy(apiCtx(c), normalizePolicy({ ...body, deviceCert: body.device_cert, maxRisk: body.max_risk, groupIds: await groupIdsByName(c.env, body.groups ?? []) }));
     return c.json((await policiesJson(c.env)).find((p) => p.id === id), 201);
   }

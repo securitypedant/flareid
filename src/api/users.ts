@@ -1,12 +1,15 @@
 import { z } from "@hono/zod-openapi";
 import type { Env } from "../env.js";
-import { enrolledFactors, hasBackupCodesSql, hasPasskeySql } from "../lib/auth-policy.js";
+import { enrolledFactors, hasBackupCodesSql, hasPasskeySql, isFactorEnabled } from "../lib/auth-policy.js";
+import { buildOtpAuthUri, generateBase32Secret } from "../lib/totp.js";
+import { sealMaybe } from "../lib/sealed.js";
+import { brandFor } from "../lib/brands.js";
 import { getDefaultDomain } from "../lib/domains.js";
 import { parseRule, userMatchesRule } from "../lib/groups.js";
 import { listPasskeys } from "../lib/passkeys.js";
 import { defaultSchemaId, findSchema, getSchemaAttributes, parseCustomAttributes, userAttributeValue } from "../lib/schemas.js";
 import { getMasteredFields, masteredFieldsInBody } from "../lib/scim-mapping.js";
-import { listActiveSessionsForUser } from "../lib/sessions.js";
+import { listActiveSessionsForUser, revokeAllSessionsForUser } from "../lib/sessions.js";
 import { listTrustedDevices, revokeTrustedDevice } from "../lib/trusted-devices.js";
 import { deleteUserPhoto, getUserPhoto, MAX_PHOTO_BYTES, setUserPhoto, sniffImageType } from "../lib/photos.js";
 import { auditActor } from "../lib/api-auth.js";
@@ -308,6 +311,101 @@ defineRoute(
     if (!user) return noUser(c);
     await resetUserMfa(apiCtx(c), user.id);
     return c.json({ ok: true });
+  }
+);
+
+// ---------------------------------------------------------------------------
+// Enrolled factors, and a server-generated authenticator (TOTP) for automation
+// ---------------------------------------------------------------------------
+
+const FactorSchema = z
+  .object({
+    type: z.enum(["totp", "passkey", "backup_codes", "email_otp", "sms_otp", "security_questions"]),
+    label: z.string().openapi({ description: "Passkey name, or what the factor is; never secret material." }),
+    created_at: z.string().nullable().openapi({ description: "When it was enrolled, where FlareID records it (passkeys); null otherwise." }),
+  })
+  .openapi("EnrolledFactor");
+
+const FACTOR_LABELS = { totp: "Authenticator app", backup_codes: "Backup codes", email_otp: "Email codes", sms_otp: "SMS codes", security_questions: "Security questions" } as const;
+
+defineRoute(
+  {
+    method: "get",
+    path: "/api/v1/users/{username}/factors",
+    tag: "Users",
+    permission: "users:read",
+    summary: "List enrolled second factors",
+    description: "What the person can present as a second factor - one row per passkey - for checking an automated install. No secret material.",
+    errors: [404],
+    response: z.object({ factors: z.array(FactorSchema) }),
+  },
+  async (c) => {
+    const user = await userByUsername(c);
+    if (!user) return noUser(c);
+    const backup = await c.env.DB.prepare("SELECT COUNT(*) AS n FROM mfa_backup_codes WHERE user_id = ? AND used_at IS NULL").bind(user.id).first<{ n: number }>();
+    const passkeys = await listPasskeys(c.env, user.id);
+    const factors: z.infer<typeof FactorSchema>[] = [];
+    if (user.mfa_enabled && user.totp_secret) factors.push({ type: "totp", label: FACTOR_LABELS.totp, created_at: null });
+    for (const p of passkeys) factors.push({ type: "passkey", label: p.name ?? "Passkey", created_at: p.created_at ?? null });
+    if ((backup?.n ?? 0) > 0) factors.push({ type: "backup_codes", label: `${FACTOR_LABELS.backup_codes} (${backup!.n} left)`, created_at: null });
+    if (user.email_otp_enabled) factors.push({ type: "email_otp", label: FACTOR_LABELS.email_otp, created_at: null });
+    if (user.sms_otp_enabled) factors.push({ type: "sms_otp", label: FACTOR_LABELS.sms_otp, created_at: null });
+    if (user.security_questions_enabled) factors.push({ type: "security_questions", label: FACTOR_LABELS.security_questions, created_at: null });
+    return c.json({ factors });
+  }
+);
+
+defineRoute(
+  {
+    method: "post",
+    path: "/api/v1/users/{username}/factors/totp",
+    tag: "Users",
+    permission: "admin",
+    summary: "Provision an authenticator app (TOTP) with a generated secret",
+    description:
+      "FlareID generates the secret (HMAC-SHA1, 6 digits, 30 seconds - what every authenticator app does) and returns it once, with a ready-made `otpauth://` URI for a QR code. The factor is stored exactly as a self-enrolled one, so it satisfies a policy that requires a second factor. If the person already has one, it is replaced: the old secret stops working and the new one is returned. Their sessions are signed out, as after any credential change.",
+    errors: [404],
+    status: 201,
+    response: z.object({ factor_id: z.literal("totp"), secret: z.string(), otpauth_uri: z.string(), rotated: z.boolean() }),
+  },
+  async (c) => {
+    const user = await userByUsername(c);
+    if (!user) return noUser(c);
+    if (!(await isFactorEnabled(c.env, "totp"))) return c.json(badRequest("The authenticator app factor is switched off (Security -> Factors, or PUT /api/v1/security/factors/totp)."), 400);
+    const rotated = Boolean(user.mfa_enabled && user.totp_secret);
+    const secret = generateBase32Secret();
+    // As /account/mfa/setup writes it - sealed, enabled - except the replay
+    // guard starts empty: no code has been used against this secret yet.
+    await c.env.DB.prepare("UPDATE users SET totp_secret = ?, mfa_enabled = 1, totp_last_counter = NULL, updated_at = ? WHERE id = ?")
+      .bind(await sealMaybe(c.env, secret), new Date().toISOString(), user.id)
+      .run();
+    // A new credential: every existing session predates it. Nothing is marked
+    // as having presented it - the next sign-in has to.
+    await revokeAllSessionsForUser(c.env, user.id);
+    await logAudit(c.env, auditActor(c.get("apiActor")), "user.mfa_enabled", user.upn, { via: "api", rotated }, c.req.raw);
+    const issuer = (await brandFor(c.env, { upn: user.upn })).appName;
+    return c.json({ factor_id: "totp" as const, secret, otpauth_uri: buildOtpAuthUri({ secret, upn: user.upn, issuer }), rotated }, 201);
+  }
+);
+
+defineRoute(
+  {
+    method: "delete",
+    path: "/api/v1/users/{username}/factors/totp",
+    tag: "Users",
+    permission: "admin",
+    summary: "Remove the authenticator app (TOTP)",
+    description: "Other factors stay. If a policy requires a second factor and none is left, the person enrols one at next sign-in.",
+    errors: [404],
+    response: z.object({ ok: z.literal(true), removed: z.boolean() }),
+  },
+  async (c) => {
+    const user = await userByUsername(c);
+    if (!user) return noUser(c);
+    const removed = Boolean(user.mfa_enabled || user.totp_secret);
+    await c.env.DB.prepare("UPDATE users SET totp_secret = NULL, mfa_enabled = 0, totp_last_counter = NULL, updated_at = ? WHERE id = ?").bind(new Date().toISOString(), user.id).run();
+    if (removed) await logAudit(c.env, auditActor(c.get("apiActor")), "user.mfa_disabled", user.upn, { via: "api" }, c.req.raw);
+    return c.json({ ok: true as const, removed });
   }
 );
 

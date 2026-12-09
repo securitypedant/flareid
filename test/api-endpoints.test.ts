@@ -329,7 +329,10 @@ describe("security", () => {
     const made = await call(apiKey, "POST", "/api/v1/security/policies", { name: "Strict", requirement: "mfa", priority: 5, groups: ["Contractors"] });
     expect(made.status).toBe(201);
     expect(made.body).toMatchObject({ name: "Strict", requirement: "mfa", priority: 5, groups: ["Contractors"], is_default: false });
-    expect((await call(apiKey, "POST", "/api/v1/security/policies", { name: "Strict" })).status).toBe(400);
+    // Idempotent on name: a re-POST reconciles the same policy rather than failing.
+    const again = await call(apiKey, "POST", "/api/v1/security/policies", { name: "Strict" });
+    expect(again.status).toBe(200);
+    expect(again.body.id).toBe(made.body.id);
     expect((await call(apiKey, "PATCH", `/api/v1/security/policies/${made.body.id}`, { priority: 2 })).body).toMatchObject({ priority: 2, groups: ["Contractors"] });
     expect((await call(apiKey, "GET", `/api/v1/security/policies/${made.body.id}`)).body).toMatchObject({ name: "Strict", priority: 2 });
     expect((await call(apiKey, "GET", "/api/v1/security/policies/9999")).status).toBe(404);

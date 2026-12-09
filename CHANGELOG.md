@@ -4,6 +4,31 @@ Notable changes to FlareID. This project follows [semantic
 versioning](https://semver.org/) from v1.0.0 onward; until then, minor versions
 may break things.
 
+## [4.21.0] - 2026-12-09
+
+Multi-factor authentication for a group, set up entirely over the API.
+
+### Added
+- `POST /api/v1/users/{username}/factors/totp` (`admin`) provisions an
+  authenticator app for someone. FlareID generates the secret and returns it
+  once, with an `otpauth://` URI, and stores it exactly like a self-enrolled
+  factor (sealed, `mfa_enabled`), so it satisfies a policy that requires a
+  second factor.
+  - Calling it again rotates the secret.
+  - The person's sessions are signed out, and nothing is marked as having
+    presented the factor.
+  - It is refused while the authenticator factor is switched off.
+- `GET /api/v1/users/{username}/factors` (`users:read`) lists enrolled second
+  factors (type, label, created_at; never secrets).
+- `DELETE /api/v1/users/{username}/factors/totp` (`admin`) removes the
+  authenticator app.
+- Guide: Require MFA from automation (`/docs/mfa-automation`).
+
+### Changed
+- `POST /api/v1/security/policies` is idempotent on `name`: an existing policy
+  of that name is updated (200) instead of refused, and `groups` replaces its
+  bindings. Policy responses also carry `group_ids`.
+
 ## [4.20.0] - 2026-12-09
 
 ### Added

@@ -4,7 +4,7 @@ Generated from the route definitions by `npm run docs:api`; do not edit by hand.
 The same document is served by every deployment at `GET /api/v1/openapi.json` (no token needed), and is in [openapi.json](openapi.json).
 See [api.md](api.md) for authentication, permissions and worked examples.
 
-API version 4.20.0.
+API version 4.21.0.
 
 ## Contents
 
@@ -117,6 +117,9 @@ People in the directory.
 | `DELETE` | `/api/v1/users/{username}` | `users:write` | Delete a user |
 | `POST` | `/api/v1/users/{username}/reset-password` | `users:write` | Set or generate a password |
 | `POST` | `/api/v1/users/{username}/reset-mfa` | `users:write` | Reset multi-factor authentication |
+| `GET` | `/api/v1/users/{username}/factors` | `users:read` | List enrolled second factors |
+| `POST` | `/api/v1/users/{username}/factors/totp` | `admin` | Provision an authenticator app (TOTP) with a generated secret |
+| `DELETE` | `/api/v1/users/{username}/factors/totp` | `admin` | Remove the authenticator app (TOTP) |
 | `GET` | `/api/v1/users/{username}/sessions` | `users:read` | List active sessions |
 | `DELETE` | `/api/v1/users/{username}/sessions` | `users:write` | Sign out everywhere |
 | `GET` | `/api/v1/users/{username}/passkeys` | `users:read` | List passkeys |
@@ -375,6 +378,70 @@ Response `200`:
 | Field | Type | Required | Description |
 |---|---|---|---|
 | `ok` | true | yes |  |
+
+Errors: `400`, `401`, `403`, `404` (`{ "error", "message" }`).
+
+### `GET /api/v1/users/{username}/factors`
+
+List enrolled second factors.
+
+What the person can present as a second factor - one row per passkey - for checking an automated install. No secret material.
+
+Permission: `users:read`
+
+| Parameter | In | Required | Description |
+|---|---|---|---|
+| `username` | path | yes | The username (the UPN's local part, unique across every domain). |
+
+Response `200`:
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `factors` | EnrolledFactor[] | yes |  |
+
+Errors: `400`, `401`, `403`, `404` (`{ "error", "message" }`).
+
+### `POST /api/v1/users/{username}/factors/totp`
+
+Provision an authenticator app (TOTP) with a generated secret.
+
+FlareID generates the secret (HMAC-SHA1, 6 digits, 30 seconds - what every authenticator app does) and returns it once, with a ready-made `otpauth://` URI for a QR code. The factor is stored exactly as a self-enrolled one, so it satisfies a policy that requires a second factor. If the person already has one, it is replaced: the old secret stops working and the new one is returned. Their sessions are signed out, as after any credential change.
+
+Permission: `admin`
+
+| Parameter | In | Required | Description |
+|---|---|---|---|
+| `username` | path | yes | The username (the UPN's local part, unique across every domain). |
+
+Response `201`:
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `factor_id` | "totp" | yes |  |
+| `secret` | string | yes |  |
+| `otpauth_uri` | string | yes |  |
+| `rotated` | boolean | yes |  |
+
+Errors: `400`, `401`, `403`, `404` (`{ "error", "message" }`).
+
+### `DELETE /api/v1/users/{username}/factors/totp`
+
+Remove the authenticator app (TOTP).
+
+Other factors stay. If a policy requires a second factor and none is left, the person enrols one at next sign-in.
+
+Permission: `admin`
+
+| Parameter | In | Required | Description |
+|---|---|---|---|
+| `username` | path | yes | The username (the UPN's local part, unique across every domain). |
+
+Response `200`:
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `ok` | true | yes |  |
+| `removed` | boolean | yes |  |
 
 Errors: `400`, `401`, `403`, `404` (`{ "error", "message" }`).
 
@@ -4474,6 +4541,8 @@ Errors: `400`, `401`, `403` (`{ "error", "message" }`).
 
 Create an authentication policy.
 
+Idempotent on `name`: when a policy of that name exists, it is updated instead (200) - supplied fields change, the rest keep their values, and `groups` replaces its group bindings - so automation can re-run safely.
+
 Permission: `security:write`
 
 Request body:
@@ -4501,6 +4570,7 @@ Response `201`:
 | `priority` | number | yes |  |
 | `is_default` | boolean | yes |  |
 | `groups` | string[] | yes |  |
+| `group_ids` | number[] | yes | The same groups, by id. |
 | `apps` | object[] | yes | Apps bound to this policy on their Policies tab. |
 | `device_cert` | boolean | yes |  |
 | `max_risk` | string | yes |  |
@@ -4530,6 +4600,7 @@ Response `200`:
 | `priority` | number | yes |  |
 | `is_default` | boolean | yes |  |
 | `groups` | string[] | yes |  |
+| `group_ids` | number[] | yes | The same groups, by id. |
 | `apps` | object[] | yes | Apps bound to this policy on their Policies tab. |
 | `device_cert` | boolean | yes |  |
 | `max_risk` | string | yes |  |
@@ -4574,6 +4645,7 @@ Response `200`:
 | `priority` | number | yes |  |
 | `is_default` | boolean | yes |  |
 | `groups` | string[] | yes |  |
+| `group_ids` | number[] | yes | The same groups, by id. |
 | `apps` | object[] | yes | Apps bound to this policy on their Policies tab. |
 | `device_cert` | boolean | yes |  |
 | `max_risk` | string | yes |  |

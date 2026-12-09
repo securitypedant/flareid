@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "FlareID provisioning API",
-    "version": "4.20.0",
+    "version": "4.21.0",
     "description": "Everything the admin console does, without a browser. JSON in, JSON out; every mutation is audited against the token that made it. Each operation's `x-permission` names the permission it needs (see Permissions in docs/api.md): `<area>:read` or `<area>:write`, where write implies read, and `*` (an `admin` key) grants everything. The original scopes (`directory:read`, `directory:write`, `clients:write`, `settings:write`, `admin`) are shorthand for sets of permissions and keep working.",
     "license": {
       "name": "Apache-2.0",
@@ -348,6 +348,38 @@
           "ok"
         ],
         "additionalProperties": {}
+      },
+      "EnrolledFactor": {
+        "type": "object",
+        "properties": {
+          "type": {
+            "type": "string",
+            "enum": [
+              "totp",
+              "passkey",
+              "backup_codes",
+              "email_otp",
+              "sms_otp",
+              "security_questions"
+            ]
+          },
+          "label": {
+            "type": "string",
+            "description": "Passkey name, or what the factor is; never secret material."
+          },
+          "created_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "When it was enrolled, where FlareID records it (passkeys); null otherwise."
+          }
+        },
+        "required": [
+          "type",
+          "label",
+          "created_at"
+        ]
       },
       "Session": {
         "type": "object",
@@ -1684,6 +1716,13 @@
               "type": "string"
             }
           },
+          "group_ids": {
+            "type": "array",
+            "items": {
+              "type": "number"
+            },
+            "description": "The same groups, by id."
+          },
           "apps": {
             "type": "array",
             "items": {
@@ -1726,6 +1765,7 @@
           "priority",
           "is_default",
           "groups",
+          "group_ids",
           "apps",
           "device_cert",
           "max_risk"
@@ -3460,6 +3500,290 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/Ok"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request (`invalid_request`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing, unknown, revoked or expired token.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The token lacks the permission, or the action needs `*` (admin) because it touches an administrator.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such object.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/users/{username}/factors": {
+      "get": {
+        "tags": [
+          "Users"
+        ],
+        "summary": "List enrolled second factors",
+        "description": "What the person can present as a second factor - one row per passkey - for checking an automated install. No secret material.",
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-permission": "users:read",
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "description": "The username (the UPN's local part, unique across every domain)."
+            },
+            "required": true,
+            "description": "The username (the UPN's local part, unique across every domain).",
+            "name": "username",
+            "in": "path"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "factors": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/EnrolledFactor"
+                      }
+                    }
+                  },
+                  "required": [
+                    "factors"
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request (`invalid_request`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing, unknown, revoked or expired token.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The token lacks the permission, or the action needs `*` (admin) because it touches an administrator.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such object.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/users/{username}/factors/totp": {
+      "post": {
+        "tags": [
+          "Users"
+        ],
+        "summary": "Provision an authenticator app (TOTP) with a generated secret",
+        "description": "FlareID generates the secret (HMAC-SHA1, 6 digits, 30 seconds - what every authenticator app does) and returns it once, with a ready-made `otpauth://` URI for a QR code. The factor is stored exactly as a self-enrolled one, so it satisfies a policy that requires a second factor. If the person already has one, it is replaced: the old secret stops working and the new one is returned. Their sessions are signed out, as after any credential change.",
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-permission": "admin",
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "description": "The username (the UPN's local part, unique across every domain)."
+            },
+            "required": true,
+            "description": "The username (the UPN's local part, unique across every domain).",
+            "name": "username",
+            "in": "path"
+          }
+        ],
+        "responses": {
+          "201": {
+            "description": "Success.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "factor_id": {
+                      "type": "string",
+                      "enum": [
+                        "totp"
+                      ]
+                    },
+                    "secret": {
+                      "type": "string"
+                    },
+                    "otpauth_uri": {
+                      "type": "string"
+                    },
+                    "rotated": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "factor_id",
+                    "secret",
+                    "otpauth_uri",
+                    "rotated"
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request (`invalid_request`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing, unknown, revoked or expired token.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The token lacks the permission, or the action needs `*` (admin) because it touches an administrator.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such object.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "Users"
+        ],
+        "summary": "Remove the authenticator app (TOTP)",
+        "description": "Other factors stay. If a policy requires a second factor and none is left, the person enrols one at next sign-in.",
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-permission": "admin",
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "description": "The username (the UPN's local part, unique across every domain)."
+            },
+            "required": true,
+            "description": "The username (the UPN's local part, unique across every domain).",
+            "name": "username",
+            "in": "path"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "ok": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    },
+                    "removed": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "ok",
+                    "removed"
+                  ]
                 }
               }
             }
@@ -12791,6 +13115,7 @@
           "Security"
         ],
         "summary": "Create an authentication policy",
+        "description": "Idempotent on `name`: when a policy of that name exists, it is updated instead (200) - supplied fields change, the rest keep their values, and `groups` replaces its group bindings - so automation can re-run safely.",
         "security": [
           {
             "bearer": []

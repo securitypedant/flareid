@@ -44,6 +44,7 @@
       "security-posture",
       "security",
       "policies",
+      "mfa-automation",
       "roles",
       "signing-keys"
     ]
