@@ -4,6 +4,37 @@ Notable changes to FlareID. This project follows [semantic
 versioning](https://semver.org/) from v1.0.0 onward; until then, minor versions
 may break things.
 
+## [4.19.0] - 2026-12-09
+
+### Added
+- **A complete FlareID + Zero Trust setup in two steps**
+  (`examples/terraform-access`). Run `npm run deploy:cli`, then one
+  `terraform apply`, and the apply:
+  - adds FlareID as the Zero Trust OIDC login method, with SCIM pushing users
+    and groups into Access;
+  - imports a 16-person sample company (Engineering, Finance, Sales,
+    Executives, a dynamic All Employees group, managers and job titles), or
+    your own bundle via `directory_file`;
+  - creates Access groups matched on the `groups` claim;
+  - optionally creates a sample Access application open only to Engineering.
+  `sample_password` makes the sample people sign-in-able at once.
+- `npm run deploy:cli` can finish first-run setup at the end, mint an API key
+  for Terraform and write the example's `terraform.tfvars` (gitignored).
+
+### Changed
+- **Integrations → Cloudflare One is split into three parts**:
+  - signing in to Zero Trust with FlareID (steps only, no settings);
+  - connecting the Zero Trust account (what the token unlocks);
+  - putting the admin console behind Access (optional, collapsed, with how a
+    visit works and the setup order).
+- Saving an Access team and AUD tag from a request that didn't come through
+  that Access application is refused, rather than locking everyone out of the
+  console.
+
+### Tests
+- TOTP is pinned to the SHA-1 authenticator profile with the RFC 6238 test
+  vectors.
+
 ## [4.18.0] - 2026-11-29
 
 ### Added
