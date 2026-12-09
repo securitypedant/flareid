@@ -13,3 +13,9 @@ cloudflare_team_name  = "your-team"        # https://your-team.cloudflareaccess.
 # Optional demo application, allowed to the Engineering group:
 # example_app_domain = "app.example.com"
 # example_app_groups = ["FlareID: Engineering"]
+
+# Option A - deploy and set up FlareID in this same apply (README.md):
+# deploy_flareid   = true
+# flareid_hostname = "idp.example.com"
+# primary_domain   = "example.com"
+# flareid_api_key  = "flareid_sk_..."   # echo flareid_sk_$(openssl rand -hex 24)

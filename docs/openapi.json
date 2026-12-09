@@ -17232,6 +17232,28 @@
                   },
                   "complete": {
                     "type": "boolean"
+                  },
+                  "api_key": {
+                    "type": "object",
+                    "properties": {
+                      "name": {
+                        "type": "string"
+                      },
+                      "token": {
+                        "type": "string"
+                      },
+                      "scopes": {
+                        "type": "array",
+                        "items": {
+                          "type": "string"
+                        }
+                      }
+                    },
+                    "required": [
+                      "name",
+                      "token"
+                    ],
+                    "description": "Create an API key with a token you supply (`flareid_sk_` + 32+ characters), for automation that must know the key before FlareID exists (the Terraform example). Stored hashed; idempotent on the token. Needs `*`."
                   }
                 }
               }

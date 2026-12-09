@@ -1,12 +1,17 @@
 variable "flareid_base_url" {
   type        = string
-  description = "Public origin of the FlareID worker, no trailing slash (e.g. https://idp.example.com)."
+  default     = ""
+  description = "An existing FlareID, e.g. https://idp.example.com. Ignored with deploy_flareid (flareid_hostname is used)."
 }
 
 variable "flareid_api_key" {
   type        = string
   sensitive   = true
-  description = "A FlareID API key minted in Admin → Integrations, with oidc:read, oidc:write, scim:read and scim:write."
+  description = "FlareID API key with scope admin. With deploy_flareid, choose it yourself - echo flareid_sk_$(openssl rand -hex 24) - and setup creates it."
+  validation {
+    condition     = startswith(var.flareid_api_key, "flareid_sk_") && length(var.flareid_api_key) >= 43
+    error_message = "Expected flareid_sk_ followed by at least 32 characters, e.g. echo flareid_sk_$(openssl rand -hex 24)."
+  }
 }
 
 variable "cloudflare_account_id" {

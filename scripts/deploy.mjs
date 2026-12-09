@@ -28,6 +28,7 @@
 //   FLAREID_WORKER_NAME     default "flareid-idp"
 //   FLAREID_HOSTNAME        a custom domain, e.g. idp.example.com (it becomes the issuer)
 //   FLAREID_APP_NAME        default "FlareID"
+//   FLAREID_BOOTSTRAP_TOKEN use this bootstrap token (first install only) instead of generating one
 //
 // API token permissions, if you use one:
 //   Account > Workers Scripts > Edit, Account > D1 > Edit, Account > Workers KV Storage > Edit
@@ -340,7 +341,9 @@ Secrets        ${[isNew.bootstrap && "BOOTSTRAP_TOKEN", isNew.kek && "KEY_ENCRYP
   // every exit path. Only new secrets are in it: upload is additive, and an
   // existing KEY_ENCRYPTION_KEY or SAML key must never change.
   const secrets = {};
-  const bootstrapToken = isNew.bootstrap ? a.bootstrapToken || randomBytes(32).toString("hex") : "";
+  // FLAREID_BOOTSTRAP_TOKEN: automation that generated the token itself (the
+  // Terraform example, Horizon Inc) hands it in, so nothing has to be read back.
+  const bootstrapToken = isNew.bootstrap ? a.bootstrapToken || process.env.FLAREID_BOOTSTRAP_TOKEN || randomBytes(32).toString("hex") : "";
   if (bootstrapToken) secrets.BOOTSTRAP_TOKEN = bootstrapToken;
   if (isNew.kek) secrets.KEY_ENCRYPTION_KEY = randomBytes(48).toString("base64");
   if (a.analyticsToken) secrets.CF_ANALYTICS_TOKEN = a.analyticsToken;

@@ -34,6 +34,10 @@ export interface ApiKeyRow {
 
 export const KEY_PREFIX = "flareid_sk_";
 
+export function isSuppliedKeyShape(token: string): boolean {
+  return token.startsWith(KEY_PREFIX) && /^[A-Za-z0-9_-]{32,256}$/.test(token.slice(KEY_PREFIX.length));
+}
+
 /** The non-secret leading part of a key, as stored and shown in the admin console. */
 export function keyDisplayPrefix(token: string): string {
   return token.slice(0, KEY_PREFIX.length + 8);
@@ -71,11 +75,19 @@ export interface CreatedApiKey {
 
 export async function createApiKey(
   env: Env,
-  opts: { name: string; scopes: ApiScope[]; createdBy?: string | null; expiresAt?: string | null }
+  opts: { name: string; scopes: ApiScope[]; createdBy?: string | null; expiresAt?: string | null; token?: string }
 ): Promise<CreatedApiKey> {
-  const token = `${KEY_PREFIX}${randomToken(24)}`;
+  // A supplied token (first-run setup from automation, e.g. Terraform, which
+  // has to know the key before FlareID exists): stored hashed like any other,
+  // and idempotent - presenting the same token again returns that key.
+  if (opts.token !== undefined && !isSuppliedKeyShape(opts.token)) throw new Error(`A supplied API key must be "${KEY_PREFIX}" followed by at least 32 letters, digits, "-" or "_".`);
+  const token = opts.token ?? `${KEY_PREFIX}${randomToken(24)}`;
   const keyHash = await sha256Hex(token);
   const prefix = keyDisplayPrefix(token);
+  if (opts.token !== undefined) {
+    const existing = await env.DB.prepare("SELECT id FROM api_keys WHERE key_hash = ?").bind(keyHash).first<{ id: number }>();
+    if (existing) return { id: existing.id, token, prefix };
+  }
 
   const result = await env.DB.prepare(
     "INSERT INTO api_keys (name, key_hash, prefix, scopes, created_at, created_by, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?)"

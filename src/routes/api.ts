@@ -140,6 +140,10 @@ const SetupBody = z.object({
   cursor_trail: z.object({ enabled: z.boolean().optional(), characters: z.string().optional() }).optional(),
   session_limits: z.object({ max_hours: z.number().optional(), idle_minutes: z.number().optional() }).optional(),
   complete: z.boolean().optional(),
+  api_key: z
+    .object({ name: z.string(), token: z.string(), scopes: z.array(z.string()).optional() })
+    .optional()
+    .openapi({ description: "Create an API key with a token you supply (`flareid_sk_` + 32+ characters), for automation that must know the key before FlareID exists (the Terraform example). Stored hashed; idempotent on the token. Needs `*`." }),
 });
 
 defineRoute({
@@ -150,7 +154,18 @@ defineRoute({
   response: z.object({ ok: z.literal(true), applied: z.array(z.string()), setup_completed: z.boolean(), admin: z.object({ upn: z.string(), password: z.string().optional() }).optional() }),
 }, async (c) => {
   try {
-    const result = await runSetup(apiCtx(c), await readJson<SetupInput>(c), "api");
+    const body = await readJson<SetupInput & { api_key?: { name: string; token: string; scopes?: string[] } }>(c);
+    // The key first: completing setup retires the bootstrap token this call may be using.
+    if (body.api_key) {
+      if (!hasScope(c.get("apiActor").scopes, "*")) return c.json({ error: "forbidden", message: "Creating an API key in setup needs `*`." }, 403);
+      const scopes = (body.api_key.scopes?.length ? body.api_key.scopes : ["admin"]).filter(isApiScope);
+      try {
+        await createApiKey(c.env, { name: String(body.api_key.name).slice(0, 100) || "automation", scopes, token: body.api_key.token, createdBy: c.get("apiActor").label });
+      } catch (e) {
+        return c.json(badRequest(e instanceof Error ? e.message : String(e)), 400);
+      }
+    }
+    const result = await runSetup(apiCtx(c), body, "api");
     return c.json({ ok: true as const, ...result });
   } catch (err) {
     if (err instanceof SetupAdminError) return c.json({ error: "setup_failed", message: err.message, details: err.details }, 400);

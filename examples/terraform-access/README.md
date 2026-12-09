@@ -23,7 +23,35 @@ What you end up with:
   and **Account → Access: Apps and Policies → Edit**, exported as
   `CLOUDFLARE_API_TOKEN`.
 
-## Step 1: deploy FlareID
+## Option A: everything in one apply (as Horizon Inc does)
+
+Terraform deploys FlareID, sets it up (administrator, API key) and then does
+everything in step 2 below. Set in `terraform.tfvars`:
+
+```hcl
+deploy_flareid        = true
+flareid_hostname      = "idp.example.com"      # a zone in this account
+primary_domain        = "example.com"          # sign-in names: ada.lee@example.com
+flareid_api_key       = "flareid_sk_..."       # echo flareid_sk_$(openssl rand -hex 24)
+cloudflare_account_id = "..."
+cloudflare_team_name  = "your-team"
+sample_password       = "Choose-A-Demo-Password-1"
+```
+
+```sh
+cd examples/terraform-access
+export CLOUDFLARE_API_TOKEN=...   # Workers, D1, KV, Workers Routes + Zero Trust
+terraform init && terraform apply
+terraform output -raw admin_password
+```
+
+Sign in at `https://idp.example.com/login` as `admin@example.com` with that
+password; you enrol a second factor first. The generated bootstrap token and
+admin password are kept in Terraform state.
+
+## Option B: two steps
+
+### Step 1: deploy FlareID
 
 From the repository root:
 
@@ -42,7 +70,7 @@ administrator's password once.
 `terraform.tfvars` and fill it in, with an API key from
 **Admin → Integrations → API keys**, scope `admin`.)
 
-## Step 2: connect Zero Trust and seed the directory
+### Step 2: connect Zero Trust and seed the directory
 
 ```sh
 cd examples/terraform-access

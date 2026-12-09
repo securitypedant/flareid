@@ -39,7 +39,7 @@ terraform {
 provider "cloudflare" {}
 
 provider "restapi" {
-  uri                   = var.flareid_base_url
+  uri                   = local.flareid_url
   write_returns_object  = true
   create_returns_object = true
   headers = {
@@ -65,6 +65,7 @@ locals {
 # GET/PATCH/DELETE /api/v1/clients/{client_id} give the object real CRUD;
 # re-registering the same client_id updates rather than colliding.
 resource "restapi_object" "flareid_access_client" {
+  depends_on    = [terraform_data.flareid_setup]
   path          = "/api/v1/clients"
   id_attribute  = "client_id"
   create_path   = "/api/v1/clients"
@@ -92,9 +93,9 @@ resource "cloudflare_zero_trust_access_identity_provider" "flareid" {
   config = {
     client_id     = random_id.access_client.hex
     client_secret = random_password.access_secret.result
-    auth_url      = "${var.flareid_base_url}/authorize"
-    token_url     = "${var.flareid_base_url}/token"
-    certs_url     = "${var.flareid_base_url}/jwks.json"
+    auth_url      = "${local.flareid_url}/authorize"
+    token_url     = "${local.flareid_url}/token"
+    certs_url     = "${local.flareid_url}/jwks.json"
     scopes        = ["openid", "email", "profile", "groups"]
     claims        = ["groups", "email"]
   }
@@ -154,7 +155,7 @@ resource "terraform_data" "directory" {
         -H "Authorization: Bearer $FLAREID_KEY" -H "Content-Type: application/json" --data-binary @- >/dev/null
     EOT
     environment = {
-      FLAREID_URL = var.flareid_base_url
+      FLAREID_URL = local.flareid_url
       FLAREID_KEY = var.flareid_api_key
       BUNDLE      = jsonencode(local.bundle)
     }

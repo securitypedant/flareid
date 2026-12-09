@@ -91,6 +91,7 @@ Request body:
 | `cursor_trail` | object { enabled, characters } | no |  |
 | `session_limits` | object { max_hours, idle_minutes } | no |  |
 | `complete` | boolean | no |  |
+| `api_key` | object { name, token, scopes } | no | Create an API key with a token you supply (`flareid_sk_` + 32+ characters), for automation that must know the key before FlareID exists (the Terraform example). Stored hashed; idempotent on the token. Needs `*`. |
 
 Response `200`:
 
