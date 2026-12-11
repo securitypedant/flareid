@@ -160,7 +160,7 @@ login.post("/logout", async (c) => {
   for (const sc of clearSessionCookies()) c.header("Set-Cookie", sc, { append: true });
   // With CF_TEAM_DOMAIN set, the last hop is Cloudflare Access's logout
   // (returnTo = this /login), so an Access session doesn't sign them back in.
-  const next = logoutDestination(c.env, c.req.url);
+  const next = await logoutDestination(c.env, c.req.url);
   if (targets.length) {
     // The iframes finish first; then the page navigates to `next`.
     const { html, frameSrc } = frontchannelLogoutPage(c.get("appName"), targets, next, await requestLocale(c));

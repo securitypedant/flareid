@@ -66,7 +66,16 @@ export async function getCfOne(env: Env): Promise<CfOneConfig | null> {
   return config;
 }
 
-export async function saveCfOne(env: Env, input: { accountId: string; apiToken?: string; team: string; accessAud: string }): Promise<void> {
+/** Sign-out chaining through Access (lib/access-logout.ts): the switch and, when given, the team name - nothing else changes. */
+export async function setAccessLogout(env: Env, input: { enabled: boolean; team?: string }): Promise<void> {
+  const now = new Date().toISOString();
+  const pairs: [string, string][] = [["cfone.access_logout", input.enabled ? "true" : "false"]];
+  if (input.team !== undefined) pairs.push(["cfone.team", input.team]);
+  await env.DB.batch(pairs.map(([k, v]) => env.DB.prepare("INSERT INTO idp_settings (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at").bind(k, v, now)));
+  cfOneCache.delete("c");
+}
+
+export async function saveCfOne(env: Env, input: { accountId: string; apiToken?: string; team: string; accessAud: string; accessLogout?: boolean }): Promise<void> {
   const now = new Date().toISOString();
   // A different account (or none) means the Access-app mirror belongs to the
   // old one: drop it and any pending asks rather than leave stale cards and
@@ -83,6 +92,8 @@ export async function saveCfOne(env: Env, input: { accountId: string; apiToken?:
     ["cfone.team", input.team],
     ["cfone.access_aud", input.accessAud],
   ];
+  // Sign-out chaining through Access's logout (lib/access-logout.ts); unset keeps the stored choice.
+  if (input.accessLogout !== undefined) pairs.push(["cfone.access_logout", input.accessLogout ? "true" : "false"]);
   // An empty token keeps the stored one, like the SCIM target secret.
   if (input.apiToken) pairs.push(["cfone.api_token", await sealMaybe(env, input.apiToken)]);
   await env.DB.batch(pairs.map(([k, v]) => env.DB.prepare("INSERT INTO idp_settings (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at").bind(k, v, now)));

@@ -54,4 +54,12 @@ See [SCIM provisioning](scim.md) for scope and tuning.
 
 ## Sign out of Access too
 
-Cloudflare Access doesn't take part in OIDC sign-out, so signing out of FlareID leaves the Access session alive, and the next visit to an Access app signs the person straight back in. To end both with one sign-out, set your team domain (for example `myteam.cloudflareaccess.com`) when the installer asks, or as the `CF_TEAM_DOMAIN` variable. FlareID's sign-out then finishes by sending the browser through Access's logout, which returns it to FlareID's sign-in page.
+Cloudflare Access doesn't take part in OIDC sign-out, so signing out of FlareID leaves the Access session alive, and the next visit to an Access app signs the person straight back in. To end both with one sign-out:
+
+1. Go to **Integrations → Cloudflare One**.
+2. Under **Connect your Zero Trust account**, enter your **Zero Trust team name** and tick **Sign people out of Cloudflare Access too**.
+3. Select **Save**.
+
+FlareID's sign-out then finishes by sending the browser through `https://<team>.cloudflareaccess.com/cdn-cgi/access/logout`, which returns it to FlareID's sign-in page.
+
+From automation, use `PUT /api/v1/integrations/cloudflare-one/access-logout` with `{"enabled": true, "team": "<team>"}` (see the [API](api.md)). A `CF_TEAM_DOMAIN` variable on the Worker overrides both.

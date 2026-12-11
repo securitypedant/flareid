@@ -1,10 +1,11 @@
 import { z } from "@hono/zod-openapi";
 import { apiCtx, ServiceError } from "../services/context.js";
 import { assertMayTouchUser } from "../services/guards.js";
-import { ACCESS_APPS_SYNC_HOURS, accessAppsSyncHours, configureAccessApp, enabledListSyncs, flagUser, getCfOne, grantHints, LIST_SYNCS, listAccessApps, listSyncStatus, saveCfOne, setEnabledListSyncs, sweepWatchlist, syncAccessApps, syncLists, unflagUser, watchlist } from "../lib/cfone.js";
+import { accessLogoutDomain } from "../lib/access-logout.js";
+import { setAccessLogout, ACCESS_APPS_SYNC_HOURS, accessAppsSyncHours, configureAccessApp, enabledListSyncs, flagUser, getCfOne, grantHints, LIST_SYNCS, listAccessApps, listSyncStatus, saveCfOne, setEnabledListSyncs, sweepWatchlist, syncAccessApps, syncLists, unflagUser, watchlist } from "../lib/cfone.js";
 import { logAudit } from "../lib/audit.js";
 import { auditActor } from "../lib/api-auth.js";
-import { setSetting } from "../lib/settings.js";
+import { getSetting, setSetting } from "../lib/settings.js";
 import { defineRoute, notFound, param, readJson, type ApiContext } from "./openapi.js";
 import type { UserRow } from "../lib/types.js";
 
@@ -20,6 +21,7 @@ const CfOneSchema = z
     account_id: z.string().openapi({ description: "The Cloudflare account Zero Trust lives in." }),
     team: z.string().openapi({ description: "Zero Trust team name - the Access tenant https://{team}.cloudflareaccess.com." }),
     access_aud: z.string().openapi({ description: "AUD tag of the Access application protecting the admin console; empty disables the JWT check." }),
+    access_logout: z.boolean().openapi({ description: "Sign-out also ends the Cloudflare Access session (https://{team}.cloudflareaccess.com/cdn-cgi/access/logout), since Access takes no part in OIDC logout. Needs `team`." }),
     api_token_set: z.boolean().openapi({ description: "Whether an API token is stored; the token itself is never returned." }),
     lists: z.array(z.string()).openapi({ description: "The list syncs that run (see /sync for per-group syncs)." }),
     list_status: z.array(z.object({ key: z.string(), cf_list_id: z.string(), kind: z.string(), item_count: z.number(), synced_at: z.string().nullable() })),
@@ -35,6 +37,7 @@ async function cfOneJson(env: ApiContext["env"]) {
     account_id: config?.accountId ?? "",
     team: config?.team ?? "",
     access_aud: config?.accessAud ?? "",
+    access_logout: (await getSetting(env, "cfone.access_logout")) === "true",
     api_token_set: Boolean(config?.apiToken),
     lists: [...(await enabledListSyncs(env))],
     list_status: await listSyncStatus(env),
@@ -51,6 +54,33 @@ defineRoute(
 defineRoute(
   {
     method: "put",
+    path: "/api/v1/integrations/cloudflare-one/access-logout",
+    tag: "Cloudflare One",
+    permission: "cfone:write",
+    summary: "Sign people out of Cloudflare Access too",
+    description:
+      "Cloudflare Access takes no part in OIDC logout, so an Access session outlives FlareID's and signs the person straight back in. With this on, sign-out (`POST /logout`) ends by sending the browser through `https://{team}.cloudflareaccess.com/cdn-cgi/access/logout`, back to FlareID's sign-in page. Changes only the switch and, when given, the team name; the rest of the Cloudflare One connection is untouched. A `CF_TEAM_DOMAIN` variable on the Worker overrides it.",
+    body: z.object({
+      enabled: z.boolean(),
+      team: z.string().optional().openapi({ description: "Zero Trust team name, from https://{team}.cloudflareaccess.com. Required to switch on unless already saved." }),
+    }),
+    response: z.object({ ok: z.literal(true), enabled: z.boolean(), team: z.string(), logout_url: z.string().openapi({ description: "The Access logout sign-out passes through; empty when off." }) }),
+  },
+  async (c) => {
+    const body = await readJson<{ enabled: boolean; team?: string }>(c);
+    const team = body.team !== undefined ? String(body.team).trim().toLowerCase() : ((await getSetting(c.env, "cfone.team")) ?? "").trim();
+    if (body.team !== undefined && team && !/^[a-z0-9-]+$/.test(team)) throw new ServiceError(400, "team is the bare team name (yourteam), not a URL.");
+    if (body.enabled && !team) throw new ServiceError(400, "Switching this on needs the Zero Trust team name (team).");
+    await setAccessLogout(c.env, { enabled: body.enabled === true, ...(body.team !== undefined ? { team } : {}) });
+    await logAudit(c.env, auditActor(c.get("apiActor")), "cfone.access_logout", "cloudflare-one", { enabled: body.enabled === true, team }, c.req.raw);
+    const domain = await accessLogoutDomain(c.env);
+    return c.json({ ok: true as const, enabled: body.enabled === true, team, logout_url: domain ? `https://${domain}/cdn-cgi/access/logout` : "" });
+  }
+);
+
+defineRoute(
+  {
+    method: "put",
     path: "/api/v1/integrations/cloudflare-one",
     tag: "Cloudflare One",
     permission: "cfone:write",
@@ -62,19 +92,22 @@ defineRoute(
       api_token: z.string().optional().openapi({ description: "Zero Trust Read/Write token; omit to keep the stored one." }),
       team: z.string().optional(),
       access_aud: z.string().optional(),
+      access_logout: z.boolean().optional(),
       lists: z.array(z.enum(LIST_SYNCS.map((l) => l.key) as [string, ...string[]])).optional(),
       apps_sync_hours: z.number().optional().openapi({ description: "Access-app pull cadence: 1, 2, 6, 12 or 24 hours." }),
     }),
     response: CfOneSchema,
   },
   async (c) => {
-    const body = await readJson<{ account_id?: string; api_token?: string; team?: string; access_aud?: string; lists?: string[]; apps_sync_hours?: number }>(c);
+    const body = await readJson<{ account_id?: string; api_token?: string; team?: string; access_aud?: string; access_logout?: boolean; lists?: string[]; apps_sync_hours?: number }>(c);
+    if (body.access_logout && !String(body.team ?? "").trim()) throw new ServiceError(400, "access_logout needs the Zero Trust team name (team).");
     const current = await getCfOne(c.env);
     await saveCfOne(c.env, {
       accountId: String(body.account_id ?? "").trim(),
       apiToken: body.api_token?.trim() || undefined,
       team: String(body.team ?? "").trim(),
       accessAud: String(body.access_aud ?? "").trim(),
+      accessLogout: body.access_logout,
     });
     if (body.lists) await setEnabledListSyncs(c.env, body.lists);
     if (body.apps_sync_hours !== undefined) {

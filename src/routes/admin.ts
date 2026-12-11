@@ -114,6 +114,7 @@ import {
 import { addGroupManagers, assertRuleAllowed, bulkAddMembers, bulkSetRequestable, createGroup, deleteGroup, freezeGroup, groupMembers, removeGroupManager, removeGroupMember, updateGroup } from "../services/groups.js";
 import { groupManagers } from "../lib/group-managers.js";
 import { notificationFeedFor } from "../lib/notifications.js";
+import { accessTeamDomain } from "../lib/access-logout.js";
 import { isMcpEnabled, listMcpClients, mcpResource, revokeMcpClient, setMcpEnabled } from "../lib/mcp-access.js";
 import { describeReport, getReport, openReportsFor, resolveReport } from "../lib/account-reports.js";
 import { avatarUrl } from "../lib/photos.js";
@@ -3552,6 +3553,9 @@ admin.get(CFONE, async (c) => {
   const statusByKey = new Map(status.map((s) => [s.key, s]));
   const ready = cfOneReady(config);
   const accessEnforced = Boolean(config?.team && config.accessAud);
+  const teamName = config?.team ?? (await getSetting(c.env, "cfone.team")) ?? "";
+  const accessLogout = (await getSetting(c.env, "cfone.access_logout")) === "true";
+  const envTeamDomain = accessTeamDomain(c.env);
   // Whether this very request carries an Access token (verified when the check is configured).
   const viaAccess = accessEnforced ? Boolean(await accessJwtFor(config!, c.req.raw)) : Boolean(c.req.header("Cf-Access-Jwt-Assertion"));
   const origin = c.env.ISSUER_URL || new URL(c.req.url).origin;
@@ -3599,6 +3603,17 @@ admin.get(CFONE, async (c) => {
             <p class="muted" style="margin:-10px 0 0;">Needs <strong>Account &rarr; Zero Trust &rarr; Edit</strong>. Stored sealed, never shown again.</p>
           </div>
         </div>
+        <div class="field-row">
+          <div>
+            <label for="team">Zero Trust team name</label>
+            <input type="text" id="team" name="team" value="${escapeHtml(teamName)}" placeholder="yourteam" />
+            <p class="muted" style="margin:-10px 0 0;">From <code>https://<strong>yourteam</strong>.cloudflareaccess.com</code>.</p>
+          </div>
+          <div>
+            <label class="check-row" style="margin-top:26px;"><input type="checkbox" name="access_logout" value="1"${accessLogout ? " checked" : ""} /> Sign people out of Cloudflare Access too</label>
+            <p class="muted" style="margin:4px 0 0;">Access ignores OIDC sign-out, so without this, signing out of ${escapeHtml(c.get("appName"))} leaves the Access session alive and the next visit to an Access app signs them straight back in. With it, sign-out ends by passing through <code>https://&lt;team&gt;.cloudflareaccess.com/cdn-cgi/access/logout</code>.${envTeamDomain ? ` <strong>Overridden by the CF_TEAM_DOMAIN variable (${escapeHtml(envTeamDomain)}).</strong>` : ""}</p>
+          </div>
+        </div>
       `)}
 
       ${cardSection(`
@@ -3623,15 +3638,11 @@ admin.get(CFONE, async (c) => {
           <p class="${viaAccess ? "" : "muted"}" style="margin:0 0 12px;">${viaAccess ? "&#10003; This request came through Cloudflare Access." : "This request did not come through Cloudflare Access."}</p>
           <div class="field-row">
             <div>
-              <label for="team">Zero Trust team name</label>
-              <input type="text" id="team" name="team" value="${escapeHtml(config?.team ?? "")}" placeholder="yourteam" />
-              <p class="muted" style="margin:-10px 0 0;">From <code>https://<strong>yourteam</strong>.cloudflareaccess.com</code>.</p>
-            </div>
-            <div>
               <label for="access_aud">Access application AUD tag</label>
               <input type="text" id="access_aud" name="access_aud" value="${escapeHtml(config?.accessAud ?? "")}" placeholder="64 hexadecimal characters" />
-              <p class="muted" style="margin:-10px 0 0;">Clear both fields and save to turn the check off.</p>
+              <p class="muted" style="margin:-10px 0 0;">Checked against the team name above. Clear it and save to turn the check off.</p>
             </div>
+            <div></div>
           </div>
         </details>
       `)}
@@ -3753,6 +3764,7 @@ admin.post(CFONE, async (c) => {
   // Turning the console check on (or changing it) from a request that didn't
   // come through that Access application would lock everyone out of the
   // console - refuse instead. Clearing the fields is always allowed.
+  if (body.access_logout === "1" && !team) return c.redirect(`${CFONE}?error=${encodeURIComponent("Signing people out of Cloudflare Access needs the Zero Trust team name.")}`, 302);
   if (team && accessAud && !(await accessJwtFor({ ...((await getCfOne(c.env)) ?? { accountId: "", apiToken: "" }), team, accessAud }, c.req.raw))) {
     return c.redirect(
       `${CFONE}?error=${encodeURIComponent(`Not saved: this request didn't come through the Access application with that AUD tag for team "${team}". Open the console through that Access application, then save again - otherwise everyone would be locked out of the console.`)}`,
@@ -3765,6 +3777,7 @@ admin.post(CFONE, async (c) => {
       apiToken: String(body.api_token ?? "").trim() || undefined,
       team,
       accessAud,
+      accessLogout: body.access_logout === "1",
     });
     const lists = LIST_SYNCS.map((l) => l.key).filter((k) => body[`list_${k}`] === "1");
     if (Object.keys(body).some((k) => k.startsWith("list_"))) await setEnabledListSyncs(c.env, lists);

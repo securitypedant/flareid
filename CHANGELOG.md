@@ -4,6 +4,28 @@ Notable changes to FlareID. This project follows [semantic
 versioning](https://semver.org/) from v1.0.0 onward; until then, minor versions
 may break things.
 
+## [4.22.0] - 2026-12-09
+
+### Added
+- **Optional sign-out from Cloudflare Access too.** Access takes no part in
+  OIDC logout, so its session outlived FlareID's and signed the person
+  straight back in. When this is on, `POST /logout` still revokes the
+  session, clears the cookies and runs the front-channel logouts, then sends
+  the browser through
+  `https://{team}.cloudflareaccess.com/cdn-cgi/access/logout?returnTo=<FlareID /login>`.
+  Both exits use it: the plain redirect, and the front-channel page's final
+  navigation. To switch it on, use any of:
+  - **Console:** Integrations → Cloudflare One. The team name now sits with
+    the account connection, beside a "Sign people out of Cloudflare Access
+    too" switch.
+  - **API:** `PUT /api/v1/integrations/cloudflare-one/access-logout`
+    `{enabled, team}` (`cfone:write`). It changes only the switch and the team
+    name. `GET /api/v1/integrations/cloudflare-one` reports `access_logout`.
+  - **Worker variable:** `CF_TEAM_DOMAIN`, which overrides the other two. The
+    installer asks for it and writes it to `wrangler.local.jsonc`.
+  A configured value must be a bare hostname, so it can never become an open
+  redirect. With it off, sign-out is unchanged.
+
 ## [4.21.0] - 2026-12-09
 
 Multi-factor authentication for a group, set up entirely over the API.

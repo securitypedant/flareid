@@ -11,17 +11,55 @@ const TEAM = "empathetic-monitor.cloudflareaccess.com";
 beforeEach(() => resetDatabase());
 
 describe("logoutDestination", () => {
-  it("is /login unless a team domain is set, then Access's logout with an encoded returnTo", () => {
-    expect(logoutDestination({ ISSUER_URL: "https://idp.example.com" }, "https://idp.example.com/logout")).toBe("/login");
-    const url = new URL(logoutDestination({ ISSUER_URL: "https://idp.example.com", CF_TEAM_DOMAIN: TEAM }, "https://idp.example.com/logout"));
+  const e = (extra: Record<string, string>) => ({ ...env, ISSUER_URL: "https://idp.example.com", ...extra }) as typeof env;
+  it("is /login unless a team domain is set, then Access's logout with an encoded returnTo", async () => {
+    expect(await logoutDestination(e({}), "https://idp.example.com/logout")).toBe("/login");
+    const url = new URL(await logoutDestination(e({ CF_TEAM_DOMAIN: TEAM }), "https://idp.example.com/logout"));
     expect(url.origin + url.pathname).toBe(`https://${TEAM}/cdn-cgi/access/logout`);
     expect(url.searchParams.get("returnTo")).toBe("https://idp.example.com/login");
-    expect(logoutDestination({ ISSUER_URL: "https://idp.example.com", CF_TEAM_DOMAIN: TEAM }, "x")).toContain("returnTo=https%3A%2F%2Fidp.example.com%2Flogin");
+    expect(await logoutDestination(e({ CF_TEAM_DOMAIN: TEAM }), "x")).toContain("returnTo=https%3A%2F%2Fidp.example.com%2Flogin");
   });
 
   it("ignores a value that isn't a bare hostname", () => {
     expect(accessTeamDomain({ CF_TEAM_DOMAIN: `https://${TEAM}/` })).toBe(TEAM);
     for (const bad of ["", "evil.com/path?x=1", "javascript:alert(1)", "a b.com", "localhost"]) expect(accessTeamDomain({ CF_TEAM_DOMAIN: bad })).toBe("");
+  });
+});
+
+describe("switching it on in FlareID (API and console)", () => {
+  it("PUT /api/v1/integrations/cloudflare-one/access-logout turns it on and off without touching the rest", async () => {
+    const { apiKey } = await bootstrapInstance();
+    expect((await apiCall("/api/v1/integrations/cloudflare-one/access-logout", { token: apiKey, method: "PUT", body: { enabled: true } })).status).toBe(400);
+    expect((await apiCall("/api/v1/integrations/cloudflare-one/access-logout", { token: apiKey, method: "PUT", body: { enabled: true, team: "https://x.cloudflareaccess.com" } })).status).toBe(400);
+    const on = await apiCall("/api/v1/integrations/cloudflare-one/access-logout", { token: apiKey, method: "PUT", body: { enabled: true, team: "empathetic-monitor" } });
+    expect(on.status).toBe(200);
+    expect(on.body.logout_url).toBe(`https://${TEAM}/cdn-cgi/access/logout`);
+    expect((await apiCall("/api/v1/integrations/cloudflare-one", { token: apiKey, method: "GET" })).body.access_logout).toBe(true);
+
+    const uid = (await env.DB.prepare("SELECT id FROM users WHERE username = 'admin'").first<{ id: number }>())!.id;
+    const { setCookie } = await createSession(env, uid, ["pwd", "mfa"], new Request(BASE));
+    const out = await SELF.fetch(`${BASE}/logout`, { method: "POST", headers: { ...FORM, Cookie: setCookie.split(";")[0]!, Origin: BASE }, redirect: "manual" });
+    expect(new URL(out.headers.get("Location")!).host).toBe(TEAM);
+
+    const off = await apiCall("/api/v1/integrations/cloudflare-one/access-logout", { token: apiKey, method: "PUT", body: { enabled: false } });
+    expect(off.body.logout_url).toBe("");
+    expect(off.body.team).toBe("empathetic-monitor");
+    const { setCookie: c2 } = await createSession(env, uid, ["pwd", "mfa"], new Request(BASE));
+    const out2 = await SELF.fetch(`${BASE}/logout`, { method: "POST", headers: { ...FORM, Cookie: c2.split(";")[0]!, Origin: BASE }, redirect: "manual" });
+    expect(out2.headers.get("Location")).toBe("/login");
+  });
+
+  it("the Cloudflare One page shows the switch and saves it with the team name", async () => {
+    await bootstrapInstance();
+    const uid = (await env.DB.prepare("SELECT id FROM users WHERE username = 'admin'").first<{ id: number }>())!.id;
+    const cookie = (await createSession(env, uid, ["pwd", "mfa"], new Request(BASE))).setCookie.split(";")[0]!;
+    const page = await (await SELF.fetch(`${BASE}/admin/integrations/cf-one`, { headers: { Cookie: cookie } })).text();
+    expect(page).toContain("Sign people out of Cloudflare Access too");
+    const noTeam = await SELF.fetch(`${BASE}/admin/integrations/cf-one`, { method: "POST", headers: { ...FORM, Cookie: cookie, Origin: BASE }, body: "account_id=&team=&access_aud=&access_logout=1", redirect: "manual" });
+    expect(noTeam.headers.get("Location")).toContain("error=");
+    const saved = await SELF.fetch(`${BASE}/admin/integrations/cf-one`, { method: "POST", headers: { ...FORM, Cookie: cookie, Origin: BASE }, body: "account_id=&team=empathetic-monitor&access_aud=&access_logout=1", redirect: "manual" });
+    expect(saved.headers.get("Location")).toContain("saved=1");
+    expect(await logoutDestination(env, BASE)).toContain(`https://${TEAM}/cdn-cgi/access/logout`);
   });
 });
 

@@ -4,7 +4,7 @@ Generated from the route definitions by `npm run docs:api`; do not edit by hand.
 The same document is served by every deployment at `GET /api/v1/openapi.json` (no token needed), and is in [openapi.json](openapi.json).
 See [api.md](api.md) for authentication, permissions and worked examples.
 
-API version 4.21.0.
+API version 4.22.0.
 
 ## Contents
 
@@ -2921,6 +2921,7 @@ The Cloudflare One (Zero Trust) connection, gateway-list sync and the risk watch
 |---|---|---|---|
 | `GET` | `/api/v1/integrations/cloudflare-one` | `cfone:read` | Read the Cloudflare One connection and sync status |
 | `PUT` | `/api/v1/integrations/cloudflare-one` | `cfone:write` | Configure the Cloudflare One connection |
+| `PUT` | `/api/v1/integrations/cloudflare-one/access-logout` | `cfone:write` | Sign people out of Cloudflare Access too |
 | `POST` | `/api/v1/integrations/cloudflare-one/sync` | `cfone:write` | Run the list sync now |
 | `PUT` | `/api/v1/users/{username}/watch` | `cfone:write` | Flag a user on the risk watchlist |
 | `DELETE` | `/api/v1/users/{username}/watch` | `cfone:write` | Clear a user from the risk watchlist |
@@ -2944,6 +2945,7 @@ Response `200`:
 | `account_id` | string | yes | The Cloudflare account Zero Trust lives in. |
 | `team` | string | yes | Zero Trust team name - the Access tenant https://{team}.cloudflareaccess.com. |
 | `access_aud` | string | yes | AUD tag of the Access application protecting the admin console; empty disables the JWT check. |
+| `access_logout` | boolean | yes | Sign-out also ends the Cloudflare Access session (https://{team}.cloudflareaccess.com/cdn-cgi/access/logout), since Access takes no part in OIDC logout. Needs `team`. |
 | `api_token_set` | boolean | yes | Whether an API token is stored; the token itself is never returned. |
 | `lists` | string[] | yes | The list syncs that run (see /sync for per-group syncs). |
 | `list_status` | object[] | yes |  |
@@ -2968,6 +2970,7 @@ Request body:
 | `api_token` | string | no | Zero Trust Read/Write token; omit to keep the stored one. |
 | `team` | string | no |  |
 | `access_aud` | string | no |  |
+| `access_logout` | boolean | no |  |
 | `lists` | "watchlist" \| "deprovisioned" \| "managed-domains" \| "auth-fail-ips"[] | no |  |
 | `apps_sync_hours` | number | no | Access-app pull cadence: 1, 2, 6, 12 or 24 hours. |
 
@@ -2981,11 +2984,38 @@ Response `200`:
 | `account_id` | string | yes | The Cloudflare account Zero Trust lives in. |
 | `team` | string | yes | Zero Trust team name - the Access tenant https://{team}.cloudflareaccess.com. |
 | `access_aud` | string | yes | AUD tag of the Access application protecting the admin console; empty disables the JWT check. |
+| `access_logout` | boolean | yes | Sign-out also ends the Cloudflare Access session (https://{team}.cloudflareaccess.com/cdn-cgi/access/logout), since Access takes no part in OIDC logout. Needs `team`. |
 | `api_token_set` | boolean | yes | Whether an API token is stored; the token itself is never returned. |
 | `lists` | string[] | yes | The list syncs that run (see /sync for per-group syncs). |
 | `list_status` | object[] | yes |  |
 | `watchlist` | object[] | yes |  |
 | `apps_sync_hours` | number | yes | How often the scheduled pull refreshes the Access-app mirror (1, 2, 6, 12 or 24 hours). |
+
+Errors: `400`, `401`, `403` (`{ "error", "message" }`).
+
+### `PUT /api/v1/integrations/cloudflare-one/access-logout`
+
+Sign people out of Cloudflare Access too.
+
+Cloudflare Access takes no part in OIDC logout, so an Access session outlives FlareID's and signs the person straight back in. With this on, sign-out (`POST /logout`) ends by sending the browser through `https://{team}.cloudflareaccess.com/cdn-cgi/access/logout`, back to FlareID's sign-in page. Changes only the switch and, when given, the team name; the rest of the Cloudflare One connection is untouched. A `CF_TEAM_DOMAIN` variable on the Worker overrides it.
+
+Permission: `cfone:write`
+
+Request body:
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `enabled` | boolean | yes |  |
+| `team` | string | no | Zero Trust team name, from https://{team}.cloudflareaccess.com. Required to switch on unless already saved. |
+
+Response `200`:
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `ok` | true | yes |  |
+| `enabled` | boolean | yes |  |
+| `team` | string | yes |  |
+| `logout_url` | string | yes | The Access logout sign-out passes through; empty when off. |
 
 Errors: `400`, `401`, `403` (`{ "error", "message" }`).
 
