@@ -39,6 +39,11 @@
     // a custom domain BEFORE running setup and open /setup on it, or set this
     // to pin the issuer (it then wins over the stored one).
     "ISSUER_URL": "",
+    // Optional: your Cloudflare Access team domain (myteam.cloudflareaccess.com).
+    // Set, sign-out also clears the Access session (Access takes no part in OIDC
+    // logout). Per deployment, so set it in wrangler.local.jsonc via the
+    // installer, never here. See src/lib/access-logout.ts.
+    "CF_TEAM_DOMAIN": "",
     // Conformance-suite affordance (signing-keys.ts): a JWKS fetch within 30s
     // of the previous one rotates the RS256 key, letting the OIDF suite's
     // rotate-keys module observe a rotation without a manual window. Old keys

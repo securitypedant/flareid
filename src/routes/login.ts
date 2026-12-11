@@ -1,3 +1,4 @@
+import { logoutDestination } from "../lib/access-logout.js";
 import { canSignIn } from "../lib/admin-roles.js";
 import { isFactorEnabled, mfaRequiredFor, secondFactorGate, userHasPasskey, isAdministrator, policyForUser } from "../lib/auth-policy.js";
 import { deviceCertVerified, getCfOne, cfOneReady, riskScoreFor, riskAtMost } from "../lib/cfone.js";
@@ -157,15 +158,19 @@ login.post("/logout", async (c) => {
   if (session) await revokeSession(c.env, session.id);
   const targets = session ? await frontchannelTargets(c.env, session.id) : [];
   for (const sc of clearSessionCookies()) c.header("Set-Cookie", sc, { append: true });
+  // With CF_TEAM_DOMAIN set, the last hop is Cloudflare Access's logout
+  // (returnTo = this /login), so an Access session doesn't sign them back in.
+  const next = logoutDestination(c.env, c.req.url);
   if (targets.length) {
-    const { html, frameSrc } = frontchannelLogoutPage(c.get("appName"), targets, "/login", await requestLocale(c));
+    // The iframes finish first; then the page navigates to `next`.
+    const { html, frameSrc } = frontchannelLogoutPage(c.get("appName"), targets, next, await requestLocale(c));
     c.header("X-FlareID-Frame-Src", frameSrc);
     return c.html(html);
   }
   // No Clear-Site-Data: Chrome can stall a navigation for a long time clearing
   // the cache, so sign-out appeared to hang. Signed-in pages are sent
   // Cache-Control: no-store (security-headers.ts), so nothing is cached anyway.
-  return c.redirect("/login", 302);
+  return c.redirect(next, 302);
 });
 
 /**

@@ -10,6 +10,13 @@ export interface Env {
    */
   ISSUER_URL: string;
   /**
+   * Optional Cloudflare Access team domain (e.g. myteam.cloudflareaccess.com).
+   * When set, POST /logout also sends the browser through Access's logout
+   * (/cdn-cgi/access/logout), because Access takes no part in OIDC logout and
+   * would otherwise sign the person straight back in. lib/access-logout.ts.
+   */
+  CF_TEAM_DOMAIN?: string;
+  /**
    * DANGEROUS dev-only escape hatch: allow plain-http requests on non-localhost
    * hosts (a private docker network in e2e). Never set in production - it
    * re-opens the http downgrade path for passwords and bearer keys.

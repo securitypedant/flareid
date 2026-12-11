@@ -51,3 +51,7 @@ See [SCIM provisioning](scim.md) for scope and tuning.
 
 - [Cloudflare One](cloudflare-one.md): sync gateway lists, check device posture and risk scores at sign-in, and protect the admin console with Access.
 - [SAML apps](saml.md): use SAML with Access instead of OIDC.
+
+## Sign out of Access too
+
+Cloudflare Access doesn't take part in OIDC sign-out, so signing out of FlareID leaves the Access session alive, and the next visit to an Access app signs the person straight back in. To end both with one sign-out, set your team domain (for example `myteam.cloudflareaccess.com`) when the installer asks, or as the `CF_TEAM_DOMAIN` variable. FlareID's sign-out then finishes by sending the browser through Access's logout, which returns it to FlareID's sign-in page.

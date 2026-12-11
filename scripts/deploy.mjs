@@ -29,6 +29,7 @@
 //   FLAREID_HOSTNAME        a custom domain, e.g. idp.example.com (it becomes the issuer)
 //   FLAREID_APP_NAME        default "FlareID"
 //   FLAREID_BOOTSTRAP_TOKEN use this bootstrap token (first install only) instead of generating one
+//   CF_TEAM_DOMAIN          Access team domain whose session sign-out also clears (myteam.cloudflareaccess.com)
 //
 // API token permissions, if you use one:
 //   Account > Workers Scripts > Edit, Account > D1 > Edit, Account > Workers KV Storage > Edit
@@ -182,6 +183,7 @@ async function questions(saved, isNew, workerName) {
     saml: saved.saml ?? true,
     analytics: saved.analytics ?? false,
     backups: saved.backups ?? false,
+    cfTeamDomain: env.CF_TEAM_DOMAIN ?? saved.cfTeamDomain ?? "",
   };
   if (YES) return { ...a, bootstrapToken: "", analyticsToken: "" };
 
@@ -234,6 +236,14 @@ async function questions(saved, isNew, workerName) {
     a.analytics = false;
   }
   a.backups = await confirm("Keep daily backups in an R2 bucket? (needs R2 enabled on the account)", a.backups);
+  blank();
+  a.cfTeamDomain = (
+    await ask("Cloudflare Access team domain to sign out of too (Enter to skip)", {
+      def: a.cfTeamDomain,
+      help: "e.g. myteam.cloudflareaccess.com. Access ignores OIDC logout, so without this signing out of FlareID leaves the Access session alive.",
+      validate: (v) => (!v || /^[a-z0-9-]+(\.[a-z0-9-]+)+$/.test(v.toLowerCase()) ? "" : "A hostname like myteam.cloudflareaccess.com, or nothing."),
+    })
+  ).toLowerCase();
   return { ...a, bootstrapToken, analyticsToken };
 }
 
@@ -241,7 +251,7 @@ async function questions(saved, isNew, workerName) {
 function writeLocalConfig(a, ids) {
   const config = parseJsonc(readFileSync(WRANGLER_CONFIG, "utf8"));
   config.name = a.workerName;
-  config.vars = { ...config.vars, APP_NAME: a.appName, ISSUER_URL: a.hostname ? `https://${a.hostname}` : "", CF_ACCOUNT_ID: a.analytics ? ids.accountId : "" };
+  config.vars = { ...config.vars, APP_NAME: a.appName, ISSUER_URL: a.hostname ? `https://${a.hostname}` : "", CF_ACCOUNT_ID: a.analytics ? ids.accountId : "", CF_TEAM_DOMAIN: a.cfTeamDomain || "" };
   config.d1_databases = config.d1_databases.map((d) => (d.binding === "DB" ? { ...d, database_name: ids.d1Name, database_id: ids.d1Id } : d));
   config.kv_namespaces = config.kv_namespaces.map((k) => (k.binding === "SESSIONS_KV" ? { ...k, id: ids.kvId } : k));
   if (a.hostname) config.routes = [{ pattern: a.hostname, custom_domain: true }];
@@ -364,7 +374,7 @@ Secrets        ${[isNew.bootstrap && "BOOTSTRAP_TOKEN", isNew.kek && "KEY_ENCRYP
   log("Deploy");
   const workersDev = await deployWorker(ROOT, { secretsFile });
   rmSync(keyDir, { recursive: true, force: true });
-  saveState({ accountId: account.id, accountName: account.name, workerName: a.workerName, appName: a.appName, hostname: a.hostname, d1Name, d1Id, kvName, kvId, saml: a.saml, analytics: a.analytics, backups: a.backups });
+  saveState({ accountId: account.id, accountName: account.name, workerName: a.workerName, appName: a.appName, hostname: a.hostname, d1Name, d1Id, kvName, kvId, saml: a.saml, analytics: a.analytics, backups: a.backups, cfTeamDomain: a.cfTeamDomain || "" });
 
   const url = issuer || workersDev;
   let reach = "skipped";
