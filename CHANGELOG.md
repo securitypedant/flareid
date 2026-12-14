@@ -4,6 +4,37 @@ Notable changes to FlareID. This project follows [semantic
 versioning](https://semver.org/) from v1.0.0 onward; until then, minor versions
 may break things.
 
+## [4.23.0] - 2026-12-12
+
+Closing the API gaps: everything the service does is now reachable through the
+API, and MCP works for everyone.
+
+### Added
+- **Remove one second factor:**
+  `DELETE /api/v1/users/{username}/factors/{type}`, where `type` is `totp`,
+  `email_otp`, `sms_otp`, `security_questions` or `backup_codes`. It clears
+  what the person's own Security page would and leaves the other factors. It
+  replaces the TOTP-only DELETE at the same URL.
+- **Partial Cloudflare One update:** `PATCH /api/v1/integrations/cloudflare-one`
+  changes only the fields supplied. `PUT` still replaces the whole connection.
+- **Email preview:** `POST /api/v1/branding/email-templates/{key}/preview`
+  returns the subject, HTML and plain text with sample values. It can preview
+  unsaved wording, a different brand or a different accent colour, and never
+  sends or saves anything.
+- **Self-service API, `/api/v1/me`:** for a person's own token, either an OAuth
+  access token with the new `account` scope or an MCP client, never an API key.
+  It covers the profile, groups, apps, second factors, sessions and signing out
+  everywhere, sign-in history, what they can request, and filing or
+  withdrawing access requests. The consent screen names the `account` scope.
+
+### Changed
+- **MCP is for everyone.** Anyone who can sign in may connect and gets tools
+  for their own account; administrators also get their role's operations.
+  Backup and first-run setup are now tools. Restore and the emergency admin
+  reset still accept only the bootstrap token.
+- **MCP is on by default.** An instance where it was explicitly switched off
+  stays off.
+
 ## [4.22.0] - 2026-12-09
 
 ### Added
