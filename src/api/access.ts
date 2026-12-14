@@ -13,7 +13,7 @@ import type { UserRow } from "../lib/types.js";
  * rule, so it is neither requestable nor revocable here.
  */
 
-const RequestSchema = z
+export const RequestSchema = z
   .object({
     id: z.number(),
     user_id: z.number(),

@@ -2,6 +2,8 @@ import { z } from "@hono/zod-openapi";
 import type { Env } from "../env.js";
 import { enrolledFactors, hasBackupCodesSql, hasPasskeySql, isFactorEnabled } from "../lib/auth-policy.js";
 import { buildOtpAuthUri, generateBase32Secret } from "../lib/totp.js";
+import { deleteBackupCodes, hasUnusedBackupCodes } from "../lib/backup-codes.js";
+import { clearAnswersStatements } from "../lib/security-questions.js";
 import { sealMaybe } from "../lib/sealed.js";
 import { brandFor } from "../lib/brands.js";
 import { getDefaultDomain } from "../lib/domains.js";
@@ -318,7 +320,7 @@ defineRoute(
 // Enrolled factors, and a server-generated authenticator (TOTP) for automation
 // ---------------------------------------------------------------------------
 
-const FactorSchema = z
+export const FactorSchema = z
   .object({
     type: z.enum(["totp", "passkey", "backup_codes", "email_otp", "sms_otp", "security_questions"]),
     label: z.string().openapi({ description: "Passkey name, or what the factor is; never secret material." }),
@@ -327,6 +329,20 @@ const FactorSchema = z
   .openapi("EnrolledFactor");
 
 const FACTOR_LABELS = { totp: "Authenticator app", backup_codes: "Backup codes", email_otp: "Email codes", sms_otp: "SMS codes", security_questions: "Security questions" } as const;
+
+/** A person's enrolled second factors, without secret material (also GET /api/v1/me/factors). */
+export async function listFactors(env: Env, user: UserRow): Promise<z.infer<typeof FactorSchema>[]> {
+  const backup = await env.DB.prepare("SELECT COUNT(*) AS n FROM mfa_backup_codes WHERE user_id = ? AND used_at IS NULL").bind(user.id).first<{ n: number }>();
+  const passkeys = await listPasskeys(env, user.id);
+  const factors: z.infer<typeof FactorSchema>[] = [];
+  if (user.mfa_enabled && user.totp_secret) factors.push({ type: "totp", label: FACTOR_LABELS.totp, created_at: null });
+  for (const p of passkeys) factors.push({ type: "passkey", label: p.name ?? "Passkey", created_at: p.created_at ?? null });
+  if ((backup?.n ?? 0) > 0) factors.push({ type: "backup_codes", label: `${FACTOR_LABELS.backup_codes} (${backup!.n} left)`, created_at: null });
+  if (user.email_otp_enabled) factors.push({ type: "email_otp", label: FACTOR_LABELS.email_otp, created_at: null });
+  if (user.sms_otp_enabled) factors.push({ type: "sms_otp", label: FACTOR_LABELS.sms_otp, created_at: null });
+  if (user.security_questions_enabled) factors.push({ type: "security_questions", label: FACTOR_LABELS.security_questions, created_at: null });
+  return factors;
+}
 
 defineRoute(
   {
@@ -342,16 +358,7 @@ defineRoute(
   async (c) => {
     const user = await userByUsername(c);
     if (!user) return noUser(c);
-    const backup = await c.env.DB.prepare("SELECT COUNT(*) AS n FROM mfa_backup_codes WHERE user_id = ? AND used_at IS NULL").bind(user.id).first<{ n: number }>();
-    const passkeys = await listPasskeys(c.env, user.id);
-    const factors: z.infer<typeof FactorSchema>[] = [];
-    if (user.mfa_enabled && user.totp_secret) factors.push({ type: "totp", label: FACTOR_LABELS.totp, created_at: null });
-    for (const p of passkeys) factors.push({ type: "passkey", label: p.name ?? "Passkey", created_at: p.created_at ?? null });
-    if ((backup?.n ?? 0) > 0) factors.push({ type: "backup_codes", label: `${FACTOR_LABELS.backup_codes} (${backup!.n} left)`, created_at: null });
-    if (user.email_otp_enabled) factors.push({ type: "email_otp", label: FACTOR_LABELS.email_otp, created_at: null });
-    if (user.sms_otp_enabled) factors.push({ type: "sms_otp", label: FACTOR_LABELS.sms_otp, created_at: null });
-    if (user.security_questions_enabled) factors.push({ type: "security_questions", label: FACTOR_LABELS.security_questions, created_at: null });
-    return c.json({ factors });
+    return c.json({ factors: await listFactors(c.env, user) });
   }
 );
 
@@ -388,23 +395,59 @@ defineRoute(
   }
 );
 
+const REMOVABLE_FACTORS = ["totp", "email_otp", "sms_otp", "security_questions", "backup_codes"] as const;
+type RemovableFactor = (typeof REMOVABLE_FACTORS)[number];
+
 defineRoute(
   {
     method: "delete",
-    path: "/api/v1/users/{username}/factors/totp",
+    path: "/api/v1/users/{username}/factors/{type}",
     tag: "Users",
     permission: "admin",
-    summary: "Remove the authenticator app (TOTP)",
-    description: "Other factors stay. If a policy requires a second factor and none is left, the person enrols one at next sign-in.",
+    summary: "Remove one second factor",
+    description:
+      "Removes just that factor and leaves the others, clearing what the person's own Security page would: `totp` (the authenticator app), `email_otp`, `sms_otp`, `security_questions` (their answers too) or `backup_codes` (every unused code). Passkeys have their own operations. If a policy still requires a second factor and none is left, they enrol one at next sign-in. To clear everything at once, use reset-mfa.",
+    params: z.object({ username: z.string(), type: z.enum(REMOVABLE_FACTORS) }),
     errors: [404],
     response: z.object({ ok: z.literal(true), removed: z.boolean() }),
   },
   async (c) => {
     const user = await userByUsername(c);
     if (!user) return noUser(c);
-    const removed = Boolean(user.mfa_enabled || user.totp_secret);
-    await c.env.DB.prepare("UPDATE users SET totp_secret = NULL, mfa_enabled = 0, totp_last_counter = NULL, updated_at = ? WHERE id = ?").bind(new Date().toISOString(), user.id).run();
-    if (removed) await logAudit(c.env, auditActor(c.get("apiActor")), "user.mfa_disabled", user.upn, { via: "api" }, c.req.raw);
+    const type = param(c, "type") as RemovableFactor;
+    if (!REMOVABLE_FACTORS.includes(type)) return c.json(badRequest(`type must be one of ${REMOVABLE_FACTORS.join(", ")}.`), 400);
+    const now = new Date().toISOString();
+    const db = c.env.DB;
+    let removed = false;
+    let action = "";
+    switch (type) {
+      case "totp":
+        removed = Boolean(user.mfa_enabled || user.totp_secret);
+        await db.prepare("UPDATE users SET totp_secret = NULL, mfa_enabled = 0, totp_last_counter = NULL, updated_at = ? WHERE id = ?").bind(now, user.id).run();
+        action = "user.mfa_disabled";
+        break;
+      case "email_otp":
+        removed = Boolean(user.email_otp_enabled);
+        await db.prepare("UPDATE users SET email_otp_enabled = 0, updated_at = ? WHERE id = ?").bind(now, user.id).run();
+        action = "user.email_otp_disabled";
+        break;
+      case "sms_otp":
+        removed = Boolean(user.sms_otp_enabled);
+        await db.prepare("UPDATE users SET sms_otp_enabled = 0, updated_at = ? WHERE id = ?").bind(now, user.id).run();
+        action = "user.sms_otp_disabled";
+        break;
+      case "security_questions":
+        removed = Boolean(user.security_questions_enabled);
+        await db.batch(clearAnswersStatements(c.env, user.id));
+        action = "user.security_questions_disabled";
+        break;
+      case "backup_codes":
+        removed = await hasUnusedBackupCodes(c.env, user.id);
+        await deleteBackupCodes(c.env, user.id);
+        action = "user.mfa_backup_codes_removed";
+        break;
+    }
+    if (removed) await logAudit(c.env, auditActor(c.get("apiActor")), action, user.upn, { via: "api" }, c.req.raw);
     return c.json({ ok: true as const, removed });
   }
 );

@@ -65,12 +65,14 @@ export async function finishOidcAuthorize(
 ): Promise<{ redirectTo: string }> {
   const client = await getClientByClientId(env, req.clientId);
   // The "mcp" scope (routes/mcp.ts) lets a client act as this person through
-  // the MCP server: only while MCP is switched on, and only for someone with
-  // an administrator role. It grants nothing beyond that role, so app
-  // assignment - which self-registered MCP clients never have - is not asked.
+  // the MCP server, only while MCP is switched on. It grants nothing beyond
+  // their own account and their role, so app assignment - which
+  // self-registered MCP clients never have - is not asked.
   const wantsMcp = scopeHasMcp(req.scope);
   if (wantsMcp) {
-    const why = !(await isMcpEnabled(env)) ? "MCP access is switched off on this FlareID." : !(await isAdministrator(env, userId)) ? "MCP access needs an administrator role." : "";
+    // Anyone who can sign in may connect: what the client can then do is
+    // their own account, plus whatever their administrator role allows.
+    const why = !(await isMcpEnabled(env)) ? "MCP access is switched off on this FlareID." : "";
     if (why) {
       await logAudit(env, { id: userId, upn: String(userId) }, "oauth.app_denied", client?.name ?? req.clientId, { client_id: req.clientId, reason: "mcp" });
       return { redirectTo: authorizeErrorRedirect(env.ISSUER_URL, req.redirectUri, "access_denied", req.state, why) };

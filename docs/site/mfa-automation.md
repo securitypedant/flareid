@@ -37,6 +37,6 @@ curl -X POST https://idp.example.com/api/v1/users/itadmin/factors/totp \
 ## Check and reset
 
 - `GET /api/v1/users/itadmin/factors` lists the person's second factors, never secrets (needs only `users:read`).
-- `DELETE /api/v1/users/itadmin/factors/totp` removes the authenticator. If a policy still requires a second factor, they enrol one at their next sign-in.
+- `DELETE /api/v1/users/itadmin/factors/{type}` removes one factor and leaves the others. The type is `totp`, `email_otp`, `sms_otp`, `security_questions` or `backup_codes`. If a policy still requires a second factor and none is left, they enrol one at their next sign-in.
 
 SMS codes and security questions can't be set up this way: they need a verified phone number or the person's own answers.

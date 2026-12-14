@@ -13,11 +13,12 @@ import { hasScope, type ApiScope } from "./api-keys.js";
 
 type Route = RouteSpec & { params?: z.ZodObject };
 
-/** Operations an AI client has no business calling. */
+/**
+ * Operations an MCP client cannot call. Backup (admin) and setup are included;
+ * restore and the break-glass reset authenticate only with the bootstrap token
+ * (permission null), so they never reach this list at all.
+ */
 const EXCLUDED: { method: string; path: RegExp; why: string }[] = [
-  { method: "*", path: /^\/api\/v1\/recovery\//, why: "break-glass, bootstrap token only" },
-  { method: "post", path: /^\/api\/v1\/setup$/, why: "first-run setup" },
-  { method: "*", path: /^\/api\/v1\/backup/, why: "a whole-database dump (hashes, sealed secrets) does not belong in a model's context" },
   { method: "put", path: /\/photo$/, why: "binary upload" },
 ];
 
@@ -69,7 +70,13 @@ function inputSchemaFor(r: Route): Record<string, unknown> {
 }
 
 const routePermitted = (r: Route, held: ApiScope[]) =>
-  r.permission ? hasScope(held, r.permission) : r.permissionAnyOf?.length ? r.permissionAnyOf.some((p) => hasScope(held, p)) : false;
+  r.permission === "self"
+    ? held.includes("self" as ApiScope)
+    : r.permission
+      ? hasScope(held, r.permission)
+      : r.permissionAnyOf?.length
+        ? r.permissionAnyOf.some((p) => hasScope(held, p))
+        : false;
 
 let cache: McpTool[] | null = null;
 function allTools(): McpTool[] {

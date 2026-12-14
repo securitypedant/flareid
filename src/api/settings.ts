@@ -8,7 +8,8 @@ import { getSmsConfig, saveSmsConfig, smsConfigured } from "../lib/sms.js";
 import { isMcpEnabled, listMcpClients, mcpResource, revokeMcpClient, setMcpEnabled } from "../lib/mcp-access.js";
 import { logAudit } from "../lib/audit.js";
 import { auditActor } from "../lib/api-auth.js";
-import { DEFAULT_TEMPLATES, getAccent, getTemplate, TEMPLATE_INFO, type TemplateKey } from "../lib/email-templates.js";
+import { DEFAULT_TEMPLATES, emailLogoUrl, getAccent, getTemplate, renderEmail, TEMPLATE_INFO, type EmailTemplate, type TemplateKey } from "../lib/email-templates.js";
+import { brandFor } from "../lib/brands.js";
 import { getRateLimitPolicy } from "../lib/rate-limit.js";
 import {
   getAppName,
@@ -538,6 +539,38 @@ defineRoute(
 
 const TemplateSchema = z.object({ subject: z.string(), heading: z.string(), body: z.string(), action: z.string(), footer: z.string() }).openapi("EmailTemplate");
 const TEMPLATE_KEYS = Object.keys(TEMPLATE_INFO) as TemplateKey[];
+
+defineRoute(
+  {
+    method: "post",
+    path: "/api/v1/branding/email-templates/{key}/preview",
+    tag: "Branding",
+    permission: "branding:read",
+    summary: "Preview a branded email",
+    description:
+      "Renders the email exactly as it would be sent - subject, HTML and plain text - with sample values (Ada Lovelace, a sample code and link). Nothing is sent or saved. Optional: `template` overrides fields to preview unsaved wording, `brand_id` or `domain` picks the brand (default: the default brand), `accent` overrides the colour, `vars` overrides sample values.",
+    params: z.object({ key: z.enum(TEMPLATE_KEYS as [TemplateKey, ...TemplateKey[]]) }),
+    body: z.object({
+      template: TemplateSchema.partial().optional(),
+      brand_id: z.number().int().optional(),
+      domain: z.string().optional(),
+      accent: z.string().optional().openapi({ description: "#rrggbb" }),
+      vars: z.record(z.string(), z.string()).optional(),
+    }),
+    response: z.object({ subject: z.string(), html: z.string(), text: z.string() }),
+  },
+  async (c) => {
+    const key = param(c, "key") as TemplateKey;
+    if (!TEMPLATE_KEYS.includes(key)) return notFound(c, `No email template "${key}".`);
+    const body = await readOptionalJson<{ template?: Partial<EmailTemplate>; brand_id?: number; domain?: string; accent?: string; vars?: Record<string, string> }>(c);
+    const brand = await brandFor(c.env, body.brand_id !== undefined ? { brandId: body.brand_id } : body.domain ? { domain: body.domain } : { brandId: "default" });
+    const accent = body.accent && /^#[0-9a-fA-F]{6}$/.test(body.accent) ? body.accent.toLowerCase() : brand.accent;
+    const template = { ...(await getTemplate(c.env, key)), ...Object.fromEntries(Object.entries(body.template ?? {}).filter(([, v]) => typeof v === "string")) } as EmailTemplate;
+    const vars = { name: "Ada Lovelace", ...(key === "email_otp" ? { code: "428 913", minutes: "10" } : {}), ...(body.vars ?? {}), app_name: brand.appName };
+    const link = TEMPLATE_INFO[key].hasLink ? `https://example.com/${key === "invitation" ? "invite" : "reset-password"}/sample-link` : undefined;
+    return c.json(renderEmail(template, accent, vars, link, emailLogoUrl(c.env, brand)));
+  }
+);
 
 async function templateJson(env: Env, key: TemplateKey) {
   const info = TEMPLATE_INFO[key];

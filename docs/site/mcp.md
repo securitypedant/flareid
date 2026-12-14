@@ -2,13 +2,9 @@
 
 FlareID has a built-in [Model Context Protocol](https://modelcontextprotocol.io) server, so AI assistants such as Claude, Cursor, VS Code and Devin can manage the identity provider for you: find a user, add them to a group, review access requests, read the log.
 
-## Switch it on
+## Switch it on or off
 
-1. Go to **Integrations → MCP server**.
-2. Select **Switch on**.
-3. Copy the **MCP server URL** (`https://<your hostname>/mcp`).
-
-While it's off, `/mcp` doesn't answer and no assistant can connect.
+It's on by default. **Integrations → MCP server** shows the **MCP server URL** (`https://<your hostname>/mcp`) and a switch to turn it off. While it's off, `/mcp` doesn't answer and no assistant can connect.
 
 ## Connect an assistant
 
@@ -28,11 +24,11 @@ The first time, the assistant opens a browser. You sign in to FlareID as usual, 
 
 ## What an assistant can do
 
-- **Only what your role allows.** Every provisioning [API](api.md) operation is a tool, and an assistant sees only the ones your administrator role permits. A Help desk role gets help-desk tools; a Super Admin gets everything.
-- **Only administrators can connect.** People without an administrator role are refused at sign-in.
+- **Everyone gets their own account.** Anyone who can sign in can connect, and gets tools for their profile, groups, apps, sessions, sign-in history, second factors and access requests (`get_me`, `get_me_*`, `post_me_*`).
+- **Administrators also get what their role allows.** Every provisioning [API](api.md) operation is a tool, and an assistant sees only the ones the person's administrator role permits. A Help desk role gets help-desk tools; a Super Admin gets everything, including backup and first-run setup.
 - **Everything is logged under your name**, marked as coming through MCP, in **Log**.
 - **The same rules as the console.** Validation and guards are the API's own; for example, you can't delete your own account through an assistant either.
-- **Some operations are left out:** first-run setup, the emergency administrator reset and whole-database backup and restore.
+- **Two operations are left out:** restore and the emergency administrator reset. Both accept only the bootstrap token, because they can replace or take over the whole instance. Photo upload is left out too, because it needs a binary file.
 
 ## Disconnect an assistant
 

@@ -26,6 +26,7 @@ API version 4.22.0.
 - [Signals](#signals) - Shared Signals Framework: outbound CAEP/RISC streams and trusted inbound transmitters.
 - [Email](#email) - Outbound email settings and templates.
 - [SMS](#sms) - Outbound SMS provider settings for phone verification.
+- [Me](#me) - Self-service for the person a token acts for: an OAuth access token with the `account` scope, or an MCP client. Not for API keys.
 - [MCP](#mcp) - The MCP server at /mcp: the switch, and the AI clients connected to it.
 - [API keys](#api-keys) - Bearer tokens for this API.
 - [Branding](#branding) - The default brand and per-domain brands: app name, logo, sign-in page colours, custom CSS, email accent; email templates.
@@ -119,7 +120,7 @@ People in the directory.
 | `POST` | `/api/v1/users/{username}/reset-mfa` | `users:write` | Reset multi-factor authentication |
 | `GET` | `/api/v1/users/{username}/factors` | `users:read` | List enrolled second factors |
 | `POST` | `/api/v1/users/{username}/factors/totp` | `admin` | Provision an authenticator app (TOTP) with a generated secret |
-| `DELETE` | `/api/v1/users/{username}/factors/totp` | `admin` | Remove the authenticator app (TOTP) |
+| `DELETE` | `/api/v1/users/{username}/factors/{type}` | `admin` | Remove one second factor |
 | `GET` | `/api/v1/users/{username}/sessions` | `users:read` | List active sessions |
 | `DELETE` | `/api/v1/users/{username}/sessions` | `users:write` | Sign out everywhere |
 | `GET` | `/api/v1/users/{username}/passkeys` | `users:read` | List passkeys |
@@ -424,17 +425,18 @@ Response `201`:
 
 Errors: `400`, `401`, `403`, `404` (`{ "error", "message" }`).
 
-### `DELETE /api/v1/users/{username}/factors/totp`
+### `DELETE /api/v1/users/{username}/factors/{type}`
 
-Remove the authenticator app (TOTP).
+Remove one second factor.
 
-Other factors stay. If a policy requires a second factor and none is left, the person enrols one at next sign-in.
+Removes just that factor and leaves the others, clearing what the person's own Security page would: `totp` (the authenticator app), `email_otp`, `sms_otp`, `security_questions` (their answers too) or `backup_codes` (every unused code). Passkeys have their own operations. If a policy still requires a second factor and none is left, they enrol one at next sign-in. To clear everything at once, use reset-mfa.
 
 Permission: `admin`
 
 | Parameter | In | Required | Description |
 |---|---|---|---|
-| `username` | path | yes | The username (the UPN's local part, unique across every domain). |
+| `username` | path | yes | string |
+| `type` | path | yes | "totp" \\| "email_otp" \\| "sms_otp" \\| "security_questions" \\| "backup_codes" |
 
 Response `200`:
 
@@ -2921,6 +2923,7 @@ The Cloudflare One (Zero Trust) connection, gateway-list sync and the risk watch
 |---|---|---|---|
 | `GET` | `/api/v1/integrations/cloudflare-one` | `cfone:read` | Read the Cloudflare One connection and sync status |
 | `PUT` | `/api/v1/integrations/cloudflare-one` | `cfone:write` | Configure the Cloudflare One connection |
+| `PATCH` | `/api/v1/integrations/cloudflare-one` | `cfone:write` | Change part of the Cloudflare One connection |
 | `PUT` | `/api/v1/integrations/cloudflare-one/access-logout` | `cfone:write` | Sign people out of Cloudflare Access too |
 | `POST` | `/api/v1/integrations/cloudflare-one/sync` | `cfone:write` | Run the list sync now |
 | `PUT` | `/api/v1/users/{username}/watch` | `cfone:write` | Flag a user on the risk watchlist |
@@ -2973,6 +2976,45 @@ Request body:
 | `access_logout` | boolean | no |  |
 | `lists` | "watchlist" \| "deprovisioned" \| "managed-domains" \| "auth-fail-ips"[] | no |  |
 | `apps_sync_hours` | number | no | Access-app pull cadence: 1, 2, 6, 12 or 24 hours. |
+
+Response `200`:
+
+`CloudflareOne`:
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `configured` | boolean | yes |  |
+| `account_id` | string | yes | The Cloudflare account Zero Trust lives in. |
+| `team` | string | yes | Zero Trust team name - the Access tenant https://{team}.cloudflareaccess.com. |
+| `access_aud` | string | yes | AUD tag of the Access application protecting the admin console; empty disables the JWT check. |
+| `access_logout` | boolean | yes | Sign-out also ends the Cloudflare Access session (https://{team}.cloudflareaccess.com/cdn-cgi/access/logout), since Access takes no part in OIDC logout. Needs `team`. |
+| `api_token_set` | boolean | yes | Whether an API token is stored; the token itself is never returned. |
+| `lists` | string[] | yes | The list syncs that run (see /sync for per-group syncs). |
+| `list_status` | object[] | yes |  |
+| `watchlist` | object[] | yes |  |
+| `apps_sync_hours` | number | yes | How often the scheduled pull refreshes the Access-app mirror (1, 2, 6, 12 or 24 hours). |
+
+Errors: `400`, `401`, `403` (`{ "error", "message" }`).
+
+### `PATCH /api/v1/integrations/cloudflare-one`
+
+Change part of the Cloudflare One connection.
+
+Only the fields supplied change; everything else keeps its value (PUT replaces the whole connection). `account_id: ""` still disconnects; an empty or missing `api_token` keeps the stored one. Setting `team` + `access_aud` turns on the admin-console Access check, which then refuses console requests that don't come through that Access application.
+
+Permission: `cfone:write`
+
+Request body:
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `account_id` | string | no |  |
+| `api_token` | string | no |  |
+| `team` | string | no |  |
+| `access_aud` | string | no |  |
+| `access_logout` | boolean | no |  |
+| `lists` | "watchlist" \| "deprovisioned" \| "managed-domains" \| "auth-fail-ips"[] | no |  |
+| `apps_sync_hours` | number | no |  |
 
 Response `200`:
 
@@ -3550,6 +3592,233 @@ Response `200`:
 
 Errors: `400`, `401`, `403` (`{ "error", "message" }`).
 
+## Me
+
+Self-service for the person a token acts for: an OAuth access token with the `account` scope, or an MCP client. Not for API keys.
+
+| Method | Path | Permission | Summary |
+|---|---|---|---|
+| `GET` | `/api/v1/me` | `self` | Read my profile |
+| `GET` | `/api/v1/me/apps` | `self` | List my apps |
+| `GET` | `/api/v1/me/groups` | `self` | List my groups |
+| `GET` | `/api/v1/me/factors` | `self` | List my second factors |
+| `GET` | `/api/v1/me/sessions` | `self` | List my signed-in sessions |
+| `DELETE` | `/api/v1/me/sessions` | `self` | Sign me out everywhere |
+| `GET` | `/api/v1/me/sign-ins` | `self` | List my recent sign-ins |
+| `GET` | `/api/v1/me/access/requests` | `self` | List my access requests |
+| `POST` | `/api/v1/me/access/requests` | `self` | Request access |
+| `GET` | `/api/v1/me/access/targets` | `self` | List what I can request |
+| `POST` | `/api/v1/me/access/requests/{id}/cancel` | `self` | Withdraw my access request |
+
+### `GET /api/v1/me`
+
+Read my profile.
+
+Permission: `self`
+
+Response `200`:
+
+`User`:
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `upn` | string | yes |  |
+| `username` | string | yes |  |
+| `email` | string \| null | yes |  |
+| `emails` | object[] | yes | Every contact address on the account; the primary is what `email` and mail deliveries use. |
+| `display_name` | string | yes |  |
+| `given_name` | string | yes |  |
+| `family_name` | string | yes |  |
+| `external_id` | string | yes |  |
+| `status` | "active" \| "disabled" | yes |  |
+| `mfa_enabled` | boolean | yes | An authenticator app (TOTP) is enrolled. Only that factor: see second_factors for all of them. |
+| `email_otp_enabled` | boolean | yes | Email one-time codes are enrolled as a second factor. |
+| `sms_otp_enabled` | boolean | yes | SMS one-time codes are enrolled as a second factor. |
+| `security_questions_enabled` | boolean | yes | Security questions are set as a second factor. |
+| `second_factors` | "totp" \| "passkey" \| "email_otp" \| "sms_otp" \| "security_questions"[] | yes | Every second factor enrolled: an authenticator app, at least one passkey, email codes, SMS codes and security questions (the last two do not count for administrators). Empty when there is none. |
+| `job_title` | string | yes |  |
+| `department` | string | yes |  |
+| `employee_number` | string | yes |  |
+| `hire_date` | string | yes |  |
+| `employment_status` | string | yes |  |
+| `employment_type` | string | yes |  |
+| `location` | string | yes |  |
+| `manager_external_id` | string \| null | yes |  |
+| `manager_upn` | string \| null | yes |  |
+| `schema_id` | number \| null | yes |  |
+| `schema_name` | string \| null | yes |  |
+| `attributes` | map of string | yes |  |
+| `groups` | string[] | yes |  |
+| `created_at` | string | yes |  |
+| `updated_at` | string | yes |  |
+
+Errors: `400`, `401`, `403`, `404` (`{ "error", "message" }`).
+
+### `GET /api/v1/me/apps`
+
+List my apps.
+
+Apps holding tokens for me (OIDC), as on the Connected apps list.
+
+Permission: `self`
+
+Response `200`:
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `apps` | object[] | yes |  |
+
+Errors: `400`, `401`, `403`, `404` (`{ "error", "message" }`).
+
+### `GET /api/v1/me/groups`
+
+List my groups.
+
+Permission: `self`
+
+Response `200`:
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `groups` | string[] | yes |  |
+
+Errors: `400`, `401`, `403`, `404` (`{ "error", "message" }`).
+
+### `GET /api/v1/me/factors`
+
+List my second factors.
+
+No secret material.
+
+Permission: `self`
+
+Response `200`:
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `factors` | EnrolledFactor[] | yes |  |
+
+Errors: `400`, `401`, `403`, `404` (`{ "error", "message" }`).
+
+### `GET /api/v1/me/sessions`
+
+List my signed-in sessions.
+
+Permission: `self`
+
+Response `200`:
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `sessions` | object[] | yes |  |
+
+Errors: `400`, `401`, `403`, `404` (`{ "error", "message" }`).
+
+### `DELETE /api/v1/me/sessions`
+
+Sign me out everywhere.
+
+Ends every browser session of mine. The token making this call keeps working until it expires.
+
+Permission: `self`
+
+Response `200`:
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `ok` | true | yes |  |
+| `revoked` | number | yes |  |
+
+Errors: `400`, `401`, `403`, `404` (`{ "error", "message" }`).
+
+### `GET /api/v1/me/sign-ins`
+
+List my recent sign-ins.
+
+Successful and failed sign-ins to my account, newest first - the Sign-in history on my Security page.
+
+Permission: `self`
+
+Response `200`:
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `sign_ins` | object[] | yes |  |
+
+Errors: `400`, `401`, `403`, `404` (`{ "error", "message" }`).
+
+### `GET /api/v1/me/access/requests`
+
+List my access requests.
+
+Permission: `self`
+
+Response `200`:
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `requests` | AccessRequest[] | yes |  |
+
+Errors: `400`, `401`, `403`, `404` (`{ "error", "message" }`).
+
+### `POST /api/v1/me/access/requests`
+
+Request access.
+
+Asks for a group or app from List what I can request; it goes to its approvers, exactly as from my Access page.
+
+Permission: `self`
+
+Request body:
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `target_type` | "group" \| "oidc_app" \| "saml_app" \| "cfapp" | yes |  |
+| `target_id` | integer | yes |  |
+| `reason` | string | no |  |
+
+Response `201`:
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `request` | AccessRequest | yes |  |
+
+Errors: `400`, `401`, `403`, `404`, `409` (`{ "error", "message" }`).
+
+### `GET /api/v1/me/access/targets`
+
+List what I can request.
+
+Requestable groups and apps I'm not already in or assigned to - what the Request access page offers.
+
+Permission: `self`
+
+Response `200`:
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `targets` | object[] | yes |  |
+
+Errors: `400`, `401`, `403`, `404` (`{ "error", "message" }`).
+
+### `POST /api/v1/me/access/requests/{id}/cancel`
+
+Withdraw my access request.
+
+Permission: `self`
+
+| Parameter | In | Required | Description |
+|---|---|---|---|
+| `id` | path | yes | Numeric id. |
+
+Response `200`:
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `request` | AccessRequest | yes |  |
+
+Errors: `400`, `401`, `403`, `404`, `409` (`{ "error", "message" }`).
+
 ## MCP
 
 The MCP server at /mcp: the switch, and the AI clients connected to it.
@@ -3751,6 +4020,7 @@ The default brand and per-domain brands: app name, logo, sign-in page colours, c
 | `DELETE` | `/api/v1/branding/brands/{id}` | `branding:write` | Delete a brand |
 | `PUT` | `/api/v1/branding/brands/{id}/logo` | `branding:write` | Upload a brand's logo |
 | `DELETE` | `/api/v1/branding/brands/{id}/logo` | `branding:write` | Remove a brand's logo |
+| `POST` | `/api/v1/branding/email-templates/{key}/preview` | `branding:read` | Preview a branded email |
 | `GET` | `/api/v1/branding/email-templates` | `branding:read` | List the email templates |
 | `PUT` | `/api/v1/branding/email-templates/{key}` | `branding:write` | Replace an email template |
 | `DELETE` | `/api/v1/branding/email-templates/{key}` | `branding:write` | Reset an email template to the default |
@@ -4117,6 +4387,38 @@ Response `200`:
 | `updated_at` | string | yes |  |
 
 Errors: `400`, `401`, `403`, `404` (`{ "error", "message" }`).
+
+### `POST /api/v1/branding/email-templates/{key}/preview`
+
+Preview a branded email.
+
+Renders the email exactly as it would be sent - subject, HTML and plain text - with sample values (Ada Lovelace, a sample code and link). Nothing is sent or saved. Optional: `template` overrides fields to preview unsaved wording, `brand_id` or `domain` picks the brand (default: the default brand), `accent` overrides the colour, `vars` overrides sample values.
+
+Permission: `branding:read`
+
+| Parameter | In | Required | Description |
+|---|---|---|---|
+| `key` | path | yes | "invitation" \\| "password_reset" \\| "email_otp" \\| "alias_verify" |
+
+Request body:
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `template` | object { subject, heading, body, action, footer } | no |  |
+| `brand_id` | integer | no |  |
+| `domain` | string | no |  |
+| `accent` | string | no | #rrggbb |
+| `vars` | map of string | no |  |
+
+Response `200`:
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `subject` | string | yes |  |
+| `html` | string | yes |  |
+| `text` | string | yes |  |
+
+Errors: `400`, `401`, `403` (`{ "error", "message" }`).
 
 ### `GET /api/v1/branding/email-templates`
 

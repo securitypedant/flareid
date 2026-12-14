@@ -3,6 +3,7 @@ import type { Env } from "../env.js";
 import { api } from "../api/openapi.js";
 import { withMcpCallToken, type ApiActor } from "../lib/api-auth.js";
 import { accessFor } from "../lib/admin-roles.js";
+import { grants } from "../lib/permissions.js";
 import { isMcpEnabled, MCP_SCOPE, mcpResource, scopeHasMcp } from "../lib/mcp-access.js";
 import { findTool, requestFor, toolsFor } from "../lib/mcp-tools.js";
 import { sha256Hex } from "../lib/tokens.js";
@@ -71,8 +72,11 @@ async function actorFor(env: Env, request: Request): Promise<ApiActor | Response
   if (!scopeHasMcp(row.scope)) return unauthorized(env, 'The access token was not issued for MCP (scope "mcp").', 403);
   if (row.status !== "active") return unauthorized(env, "The account is not active.");
   const access = await accessFor(env, row.user_id);
-  if (!access.isAdmin) return unauthorized(env, "MCP access needs an administrator role.", 403);
-  return { kind: "mcp", label: `${row.upn} via MCP (${row.client_name ?? row.client_id})`, scopes: [...access.perms], userId: row.user_id };
+  if (!grants(access.perms, "signin")) return unauthorized(env, "This account is not allowed to sign in.", 403);
+  // Everyone gets their own account ("self" - the /api/v1/me tools);
+  // administrators also get whatever their role allows.
+  const scopes = [...(access.isAdmin ? [...access.perms] : []), "self"] as ApiActor["scopes"];
+  return { kind: "mcp", label: `${row.upn} via MCP (${row.client_name ?? row.client_id})`, scopes, userId: row.user_id };
 }
 
 type RpcRequest = { jsonrpc?: string; id?: string | number | null; method?: string; params?: Record<string, unknown> };
@@ -91,8 +95,9 @@ async function handle(env: Env, ctx: Parameters<typeof api.fetch>[2], actor: Api
         capabilities: { tools: { listChanged: false } },
         serverInfo: { name: "flareid", title: `${env.APP_NAME || "FlareID"} administration`, version: VERSION },
         instructions:
-          "Tools manage this FlareID identity provider: users, groups, applications (OIDC, SAML, LDAP), access requests and reviews, security settings and the audit log. " +
-          "Each tool is one provisioning-API operation; you only see the ones your administrator role allows, and every call is audited under your name. " +
+          "Tools act on this FlareID identity provider for the signed-in person. Everyone gets their own account (the get_me, get_me_* and post_me_* tools: profile, groups, apps, sessions, sign-ins, factors, access requests); " +
+          "administrators also get the operations their role allows - users, groups, applications (OIDC, SAML, LDAP), access reviews, security settings, backup and the audit log. " +
+          "Each tool is one provisioning-API operation, and every call is audited under the person's name. " +
           "Read before you change: list or get first, then make the smallest change that does the job. Deletions cannot be undone.",
       });
     }

@@ -23,10 +23,11 @@ const rpc = (token: string | null, body: unknown) =>
   });
 
 describe("MCP server", () => {
-  it("is off until switched on, then advertises its OAuth metadata", async () => {
+  it("is on by default (404 once switched off), and advertises its OAuth metadata", async () => {
     await bootstrapInstance();
+    await setMcpEnabled(env, false);
     expect((await rpc(null, { jsonrpc: "2.0", id: 1, method: "ping" })).status).toBe(404);
-    await setMcpEnabled(env, true);
+    await env.DB.prepare("DELETE FROM idp_settings WHERE key = 'mcp_enabled'").run();
     const res = await rpc(null, { jsonrpc: "2.0", id: 1, method: "ping" });
     expect(res.status).toBe(401);
     expect(res.headers.get("WWW-Authenticate")).toContain('resource_metadata="');
@@ -52,7 +53,10 @@ describe("MCP server", () => {
     const names = list.result.tools.map((t) => t.name);
     expect(names).toContain("get_users");
     expect(names).toContain("delete_users_by_username");
-    expect(names.some((n) => n.startsWith("post_recovery") || n.startsWith("get_backup") || n === "post_setup")).toBe(false);
+    expect(names.some((n) => n.startsWith("post_recovery") || n === "post_backup_restore")).toBe(false);
+    expect(names).toContain("get_backup");
+    expect(names).toContain("post_setup");
+    expect(names).toContain("get_me");
     expect(list.result.tools.find((t) => t.name === "get_users")!.annotations.readOnlyHint).toBe(true);
     expect(list.result.tools.find((t) => t.name === "delete_users_by_username")!.annotations.destructiveHint).toBe(true);
     expect(Object.keys(list.result.tools.find((t) => t.name === "get_users_by_username")!.inputSchema.properties)).toContain("username");
@@ -78,12 +82,21 @@ describe("MCP server", () => {
     expect(await env.DB.prepare("SELECT 1 FROM users WHERE upn = 'admin@example.com'").first()).not.toBeNull();
   });
 
-  it("refuses tokens without the mcp scope, and people without an administrator role", async () => {
+  it("refuses tokens without the mcp scope; gives someone without an admin role only their own account", async () => {
     const { apiKey } = await bootstrapInstance();
     await setMcpEnabled(env, true);
     expect((await rpc(await tokenFor("admin@example.com", "openid email"), { jsonrpc: "2.0", id: 1, method: "ping" })).status).toBe(403);
     await apiCall("/api/v1/users", { token: apiKey, body: { given_name: "Bob", username: "bob", domain: "example.com", password: "user-password-123", status: "active" } });
-    expect((await rpc(await tokenFor("bob@example.com"), { jsonrpc: "2.0", id: 1, method: "ping" })).status).toBe(403);
+    const bob = await tokenFor("bob@example.com");
+    const list = await (await rpc(bob, { jsonrpc: "2.0", id: 1, method: "tools/list" })).json<{ result: { tools: { name: string }[] } }>();
+    const names = list.result.tools.map((t) => t.name);
+    expect(names.length).toBeGreaterThan(5);
+    expect(names.every((n) => /^(get|post|delete)_me(_|$)/.test(n))).toBe(true);
+    const mine = await (await rpc(bob, { jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "get_me", arguments: {} } })).json<{ result: { isError: boolean; content: { text: string }[] } }>();
+    expect(mine.result.isError).toBe(false);
+    expect(mine.result.content[0]!.text).toContain("bob@example.com");
+    const sneaky = await (await rpc(bob, { jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "get_users", arguments: {} } })).json<{ error?: { code: number } }>();
+    expect(sneaky.error?.code).toBe(-32602);
     expect((await rpc("not-a-token", { jsonrpc: "2.0", id: 1, method: "ping" })).status).toBe(401);
   });
 
@@ -127,7 +140,7 @@ describe("MCP OAuth, as a desktop client does it", () => {
     if (location.pathname.startsWith("/consent/")) {
       const cookie = (login.headers.get("Set-Cookie") ?? "").split(",").map((c) => c.split(";")[0]).join("; ");
       const consent = await (await SELF.fetch(location, { headers: { Cookie: cookie } })).text();
-      expect(consent).toContain("(MCP)");
+      expect(consent).toContain("through MCP");
       const allow = await SELF.fetch(location, { method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded", Cookie: cookie, Origin: BASE }, body: "decision=allow", redirect: "manual" });
       location = new URL(allow.headers.get("Location")!, BASE);
     }
@@ -159,6 +172,7 @@ describe("MCP OAuth, as a desktop client does it", () => {
 
   it("refuses the mcp scope while MCP is switched off", async () => {
     await bootstrapInstance();
+    await setMcpEnabled(env, false);
     const clientId = await register();
     const back = await authorize(clientId, `v-${crypto.randomUUID()}-${crypto.randomUUID()}`);
     expect(back.searchParams.get("error")).toBe("access_denied");

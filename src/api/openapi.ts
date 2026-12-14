@@ -2,7 +2,7 @@ import { OpenAPIHono, createRoute, z, type RouteConfig } from "@hono/zod-openapi
 import type { Context, MiddlewareHandler } from "hono";
 import { HTTPException } from "hono/http-exception";
 import type { Env } from "../env.js";
-import { requireApiAuth, requireAnyScope, requireScope } from "../lib/api-auth.js";
+import { requireApiAuth, requireAnyScope, requireScope, requireSelf } from "../lib/api-auth.js";
 import { hasScope, type ApiScope } from "../lib/api-keys.js";
 import { ImportValidationError } from "../lib/directory-import.js";
 import { ServiceError } from "../services/context.js";
@@ -91,6 +91,7 @@ export const TAGS = [
   { name: "Signals", description: "Shared Signals Framework: outbound CAEP/RISC streams and trusted inbound transmitters." },
   { name: "Email", description: "Outbound email settings and templates." },
   { name: "SMS", description: "Outbound SMS provider settings for phone verification." },
+  { name: "Me", description: "Self-service for the person a token acts for: an OAuth access token with the `account` scope, or an MCP client. Not for API keys." },
   { name: "MCP", description: "The MCP server at /mcp: the switch, and the AI clients connected to it." },
   { name: "API keys", description: "Bearer tokens for this API." },
   { name: "Branding", description: "The default brand and per-domain brands: app name, logo, sign-in page colours, custom CSS, email accent; email templates." },
@@ -143,7 +144,7 @@ export interface RouteSpec {
    * route authenticates for itself (the break-glass reset); leave unset when
    * `permissionAnyOf` gates instead.
    */
-  permission?: ApiScope | null;
+  permission?: ApiScope | "self" | null;
   /**
    * Alternative gate to `permission`: any one of these scopes passes (a route
    * either of two areas' readers may call, e.g. the app catalog). Rendered in
@@ -202,7 +203,8 @@ export function defineRoute(spec: RouteSpec, handler: ApiHandler): void {
   for (const code of errorCodes) responses[code] = { description: ERROR_DESCRIPTIONS[code] ?? "Error.", content: { "application/json": { schema: ErrorSchema } } };
 
   const middleware: MiddlewareHandler<ApiEnv>[] = [];
-  if (spec.permission) middleware.push(requireScope(spec.permission) as MiddlewareHandler<ApiEnv>);
+  if (spec.permission === "self") middleware.push(requireSelf() as MiddlewareHandler<ApiEnv>);
+  else if (spec.permission) middleware.push(requireScope(spec.permission) as MiddlewareHandler<ApiEnv>);
   if (spec.permissionAnyOf?.length) middleware.push(requireAnyScope(spec.permissionAnyOf) as MiddlewareHandler<ApiEnv>);
   if (spec.body) {
     middleware.push(assumeJson);

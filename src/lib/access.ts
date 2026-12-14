@@ -171,6 +171,8 @@ export interface AccessRequestQuery {
   search?: string;
   /** One group's requests (the managed-group page). */
   groupId?: number;
+  /** One person's own requests (the self-service API). */
+  userId?: number;
   limit?: number;
   offset?: number;
 }
@@ -191,6 +193,10 @@ export async function listAccessRequests(env: Env, q: AccessRequestQuery = {}): 
   if (q.groupId) {
     conditions.push("r.target_type = 'group' AND r.target_id = ?");
     params.push(q.groupId);
+  }
+  if (q.userId) {
+    conditions.push("r.user_id = ?");
+    params.push(q.userId);
   }
   const where = conditions.length ? `WHERE ${conditions.join(" AND ")}` : "";
   const from = `FROM access_requests r JOIN users u ON u.id = r.user_id ${TARGET_NAME_JOINS} ${where}`;

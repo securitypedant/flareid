@@ -7,6 +7,7 @@ import { GroupSchema, IdParam, Paging, PasswordPolicySchema, SchemaAttributeInpu
 import { selectUsers } from "../api/users.js";
 import "../api/groups.js";
 import "../api/access.js";
+import "../api/me.js";
 import "../api/applications.js";
 import "../api/settings.js";
 import "../api/monitoring.js";

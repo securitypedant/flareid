@@ -121,6 +121,45 @@ defineRoute(
 
 defineRoute(
   {
+    method: "patch",
+    path: "/api/v1/integrations/cloudflare-one",
+    tag: "Cloudflare One",
+    permission: "cfone:write",
+    summary: "Change part of the Cloudflare One connection",
+    description:
+      "Only the fields supplied change; everything else keeps its value (PUT replaces the whole connection). `account_id: \"\"` still disconnects; an empty or missing `api_token` keeps the stored one. Setting `team` + `access_aud` turns on the admin-console Access check, which then refuses console requests that don't come through that Access application.",
+    body: z.object({
+      account_id: z.string().optional(),
+      api_token: z.string().optional(),
+      team: z.string().optional(),
+      access_aud: z.string().optional(),
+      access_logout: z.boolean().optional(),
+      lists: z.array(z.enum(LIST_SYNCS.map((l) => l.key) as [string, ...string[]])).optional(),
+      apps_sync_hours: z.number().optional(),
+    }),
+    response: CfOneSchema,
+  },
+  async (c) => {
+    const body = await readJson<{ account_id?: string; api_token?: string; team?: string; access_aud?: string; access_logout?: boolean; lists?: string[]; apps_sync_hours?: number }>(c);
+    const stored = async (k: string) => ((await getSetting(c.env, k)) ?? "").trim();
+    const accountId = body.account_id !== undefined ? String(body.account_id).trim() : await stored("cfone.account_id");
+    const team = body.team !== undefined ? String(body.team).trim() : await stored("cfone.team");
+    const accessAud = body.access_aud !== undefined ? String(body.access_aud).trim() : await stored("cfone.access_aud");
+    const accessLogout = body.access_logout ?? (await stored("cfone.access_logout")) === "true";
+    if (accessLogout && !team) throw new ServiceError(400, "access_logout needs the Zero Trust team name (team).");
+    if (body.apps_sync_hours !== undefined && !(ACCESS_APPS_SYNC_HOURS as readonly number[]).includes(body.apps_sync_hours)) {
+      throw new ServiceError(400, `apps_sync_hours must be one of ${ACCESS_APPS_SYNC_HOURS.join(", ")}.`);
+    }
+    await saveCfOne(c.env, { accountId, apiToken: body.api_token?.trim() || undefined, team, accessAud, accessLogout });
+    if (body.lists) await setEnabledListSyncs(c.env, body.lists);
+    if (body.apps_sync_hours !== undefined) await setSetting(c.env, "cfone.apps_sync_hours", String(body.apps_sync_hours));
+    await logAudit(c.env, auditActor(c.get("apiActor")), "cfone.configured", accountId || "cloudflare-one", { fields: Object.keys(body) }, c.req.raw);
+    return c.json(await cfOneJson(c.env));
+  }
+);
+
+defineRoute(
+  {
     method: "post",
     path: "/api/v1/integrations/cloudflare-one/sync",
     tag: "Cloudflare One",

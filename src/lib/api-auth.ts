@@ -14,12 +14,12 @@ declare module "hono" {
 }
 
 export interface ApiActor {
-  kind: "bootstrap" | "key" | "mcp";
+  kind: "bootstrap" | "key" | "mcp" | "person";
   /** Name recorded in the audit log. Keys use their own name; the bootstrap secret has a fixed one. */
   label: string;
   scopes: ApiScope[];
   keyId?: number;
-  /** For "mcp": the person the MCP client acts for (their role permissions are the scopes). */
+  /** For "mcp" and "person": who the token acts for. A person token's only scope is "self". */
   userId?: number;
 }
 
@@ -126,6 +126,18 @@ export async function requireApiAuth(c: Context<{ Bindings: Env }>, next: Next) 
     return;
   }
 
+  // Not an API key: maybe a person's own OAuth access token with the "account"
+  // scope, which reaches only the self-service (/api/v1/me) operations.
+  if (!token.startsWith(KEY_PREFIX)) {
+    const person = await personActorFor(c.env, token);
+    if (person) {
+      c.set("apiActor", person);
+      await next();
+      await logApiRequest(c);
+      return;
+    }
+  }
+
   const key = await verifyApiKey(c.env, token);
   if (!key) {
     // Only tokens shaped like a FlareID key are recorded - someone presenting a
@@ -195,8 +207,33 @@ export function requireAnyScope(scopes: ApiScope[]) {
   };
 }
 
+/** A live OAuth access token carrying the "account" scope, for an active person: a self-only actor. */
+async function personActorFor(env: Env, token: string): Promise<ApiActor | null> {
+  const row = await env.DB.prepare(
+    `SELECT t.user_id, t.scope, t.expires_at, t.client_id, u.upn, u.status, c.name AS client_name
+       FROM access_tokens t JOIN users u ON u.id = t.user_id LEFT JOIN oauth_clients c ON c.client_id = t.client_id
+      WHERE t.token_hash = ?`
+  )
+    .bind(await sha256Hex(token))
+    .first<{ user_id: number; scope: string; expires_at: string; client_id: string; upn: string; status: string; client_name: string | null }>();
+  if (!row || new Date(row.expires_at).getTime() <= Date.now() || row.status !== "active") return null;
+  if (!row.scope.split(/\s+/).includes("account")) return null;
+  return { kind: "person", label: `${row.upn} (self-service via ${row.client_name ?? row.client_id})`, scopes: ["self" as ApiScope], userId: row.user_id };
+}
+
+/** Route-level gate for the self-service operations: the token must act for a person. */
+export function requireSelf() {
+  return async (c: Context<{ Bindings: Env }>, next: Next) => {
+    const actor = c.get("apiActor");
+    if (!actor?.userId || !actor.scopes.includes("self" as ApiScope)) {
+      return c.json({ error: "forbidden", message: "These operations act on the signed-in person: use a person's OAuth access token with the \"account\" scope (or MCP), not an API key." }, 403);
+    }
+    await next();
+  };
+}
+
 /** The shape logAudit() wants for a non-human actor. */
 export function auditActor(actor: ApiActor): { id: number | null; upn: string } {
   // An MCP call is the person acting (through their AI client): attribute it to them.
-  return { id: actor.kind === "mcp" ? (actor.userId ?? null) : null, upn: actor.label };
+  return { id: actor.kind === "mcp" || actor.kind === "person" ? (actor.userId ?? null) : null, upn: actor.label };
 }

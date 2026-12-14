@@ -37,6 +37,10 @@ A few shorthand scopes cover common jobs:
 
 Anything that touches an administrator's account needs `admin`.
 
+## Acting for yourself
+
+API keys are for administration. To let an app act for one person on their own account, sign them in with OAuth and request the `account` scope. With that access token, the app can use the `/api/v1/me` operations: profile, groups, apps, sessions (including signing out everywhere), sign-in history, second factors, and requesting or withdrawing access. The token reaches nothing else, and API keys can't use `/api/v1/me`.
+
 ## Requests and errors
 
 - Send and receive JSON. Changes are recorded in the [audit log](monitoring.md#audit-log), as is every authenticated call.

@@ -3,13 +3,14 @@ import { getSetting, setSetting } from "./settings.js";
 
 /**
  * MCP access (routes/mcp.ts): the OAuth scope an MCP client asks for, and the
- * administrator's switch. Off until switched on under Integrations -> MCP:
- * while off, /mcp answers 404 and /authorize refuses the scope.
+ * administrator's switch. On unless switched off under Integrations -> MCP:
+ * while off, /mcp answers 404 and /authorize refuses the scope. (Before 4.23
+ * it was off by default; an explicit "false" saved then still holds.)
  */
 export const MCP_SCOPE = "mcp";
 
 export async function isMcpEnabled(env: Env): Promise<boolean> {
-  return (await getSetting(env, "mcp_enabled")) === "true";
+  return (await getSetting(env, "mcp_enabled")) !== "false";
 }
 
 export async function setMcpEnabled(env: Env, on: boolean): Promise<void> {

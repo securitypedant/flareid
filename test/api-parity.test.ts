@@ -405,7 +405,8 @@ describe("API parity with the admin console", () => {
         expect(op.tags?.length, where).toBe(1);
         const perm = op["x-permission"];
         // "a or b" marks a route either of two permissions satisfies (permissionAnyOf).
-        expect(perm === "bootstrap-token" || (typeof perm === "string" && perm.split(" or ").every((p) => isApiScope(p.trim()))), `${where}: ${perm}`).toBe(true);
+        // "self": the /api/v1/me operations, for a person's own token (never an API key).
+        expect(perm === "bootstrap-token" || perm === "self" || (typeof perm === "string" && perm.split(" or ").every((p) => isApiScope(p.trim()))), `${where}: ${perm}`).toBe(true);
         expect(Object.keys(op.responses).some((c) => c.startsWith("2")), where).toBe(true);
       }
     }

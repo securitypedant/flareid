@@ -4103,7 +4103,7 @@ admin.get("/admin/integrations/mcp", async (c) => {
           <h2 style="margin:0;">Model Context Protocol</h2>
           <span class="badge badge-status ${enabled ? "badge-active" : "badge-neutral"}">${enabled ? "On" : "Off"}</span>
         </div>
-        ${integrationIntro("Lets AI assistants that speak MCP - Claude, Cursor, VS Code, Devin and others - manage this identity provider. People connect a client by signing in here (with their second factor) and approving it; the assistant then sees exactly the API operations their administrator role allows, and every call it makes is in the log under their name. Nobody without an administrator role can connect.")}
+        ${integrationIntro("Lets AI assistants that speak MCP - Claude, Cursor, VS Code, Devin and others - act for people here. Anyone connects a client by signing in (with their second factor) and approving it. Everyone gets tools for their own account - profile, groups, apps, sessions, sign-ins, factors, access requests; administrators also get exactly the API operations their role allows. Every call is in the log under the person's name.")}
         <table style="margin:10px 0 0;"><tbody>${copyableRow("MCP server URL", endpoint)}</tbody></table>
         <form method="POST" action="/admin/mcp" style="margin-top:14px;">
           <input type="hidden" name="enabled" value="${enabled ? "0" : "1"}" />
