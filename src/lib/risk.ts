@@ -843,6 +843,8 @@ export function simulateScenario(raw: unknown, steps: ScenarioStep[]): { now: As
 /** Cron: expire manual settings, recalculate everyone with live risk (decay), pull Cloudflare levels, prune old rows, resync lists when due. */
 export async function sweepRisk(env: Env): Promise<{ recalculated: number }> {
   const s = await getRiskSettings(env);
+  // The built-in groups exist from the start, not only once someone is rated.
+  await ensureRiskGroups(env).catch(() => undefined);
   const now = new Date().toISOString();
   await env.DB.prepare("DELETE FROM risk_manual WHERE expires_at IS NOT NULL AND expires_at <= ?").bind(now).run();
   const cutoff = new Date(Date.now() - s.retentionDays * 86_400_000).toISOString();

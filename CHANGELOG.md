@@ -4,6 +4,14 @@ Notable changes to FlareID. This project follows [semantic
 versioning](https://semver.org/) from v1.0.0 onward; until then, minor versions
 may break things.
 
+## [4.25.1] - 2026-12-17
+
+### Fixed
+- The built-in User Risk: High, Medium and Low groups are created when the
+  Risk engine page opens and on the hourly sweep, rather than only when the
+  first person gets a level. On an instance that never had the watchlist
+  group, they didn't exist until then.
+
 ## [4.25.0] - 2026-12-17
 
 ### Added

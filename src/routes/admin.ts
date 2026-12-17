@@ -41,7 +41,7 @@ import { SOCIAL_PROVIDERS, socialIssuer, socialMeta, socialProvider, type Social
 import { campaignItems, closeCampaign, createCampaign, decideAccessRequest, decideCertItem, getAccessRequest, getCampaign, listAccessRequests, listCampaigns } from "../lib/access.js";
 import { cfOAuthClient, cfOAuthComplete, cfOAuthDisconnect, cfOAuthRedirectUri, cfOAuthStartUrl, CF_OAUTH_SCOPES, saveCfOAuthClient } from "../lib/cf-oauth.js";
 import { setupAccessLogin } from "../lib/cf-setup.js";
-import { getRiskSettings, normalizeRiskSettings, previewRiskSettings, RATED_LEVELS, saveRiskSettings, SIGNAL_BY_KEY, SIGNALS as RISK_SIGNALS, simulateScenario, superAdminsLockedOut, sweepRisk, usersAtRisk, type RiskSettings, type ScenarioStep, type SignalKey, clearRisk, isRiskLevel, levelLabel, removeManualRisk, RISK_LEVELS, riskPolicyFor, setManualRisk, userRiskHistory, userRiskView, type RiskHistoryItem, type RiskLevel, type UserRiskView } from "../lib/risk.js";
+import { ensureRiskGroups, getRiskSettings, normalizeRiskSettings, previewRiskSettings, RATED_LEVELS, saveRiskSettings, SIGNAL_BY_KEY, SIGNALS as RISK_SIGNALS, simulateScenario, superAdminsLockedOut, sweepRisk, usersAtRisk, type RiskSettings, type ScenarioStep, type SignalKey, clearRisk, isRiskLevel, levelLabel, removeManualRisk, RISK_LEVELS, riskPolicyFor, setManualRisk, userRiskHistory, userRiskView, type RiskHistoryItem, type RiskLevel, type UserRiskView } from "../lib/risk.js";
 import { ACCESS_APPS_SYNC_HOURS, accessAppHref, accessAppsSyncHours, accessJwtFor, cfOneClearCaches, cfOneReady, configureAccessApp, enabledListSyncs, flagUser, getCfOne, grantHints, LIST_SYNCS, listAccessApps, listSyncStatus, riskScoreFor, saveCfOne, setEnabledListSyncs, sweepWatchlist, syncAccessApps, syncLists, unflagUser, watchedUser, watchlist } from "../lib/cfone.js";
 import { drainSsfOutbox } from "../lib/ssf.js";
 import { getRateLimitPolicy } from "../lib/rate-limit.js";
@@ -6762,6 +6762,7 @@ interface RiskPageExtras {
 }
 
 async function riskEnginePage(c: Context<{ Bindings: Env }>, s: RiskSettings, x: RiskPageExtras = {}) {
+  await ensureRiskGroups(c.env).catch(() => undefined);
   const atRisk = await usersAtRisk(c.env, 200);
   const cf = await getCfOne(c.env);
   const sel = (name: string, value: string, opts: [string, string][]) => `<select name="${name}" style="margin:0;">${opts.map(([k, l]) => `<option value="${k}"${k === value ? " selected" : ""}>${l}</option>`).join("")}</select>`;
