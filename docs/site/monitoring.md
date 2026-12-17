@@ -25,6 +25,8 @@ To turn it on:
 **Log** lists everything that happened, newest first: sign-ins, admin changes, self-service changes, API calls, token grants, SCIM syncs and LDAP binds. Each entry records who did it, what they changed, when, and from which IP address.
 
 - **Filter** by category (such as Sign-ins, Users or API requests), by who did it, by date, or by text.
+- **Outcome:** every entry is a **Failure** (a refused sign-in, bind, API key or token; a send or sync that errored), a **Success** (an attempt that worked: a sign-in, a bind, a token issued) or **Info** (changes and runs). Filter to failures to see problems across every service at once; the page then shows failures by service and the top source IPs.
+- **Investigate an IP:** open an entry and click its IP for reverse DNS, whois, Cloudflare's view and everything FlareID saw from it, with a button to block it. See [Threats](threats.md).
 - **Export** downloads the filtered entries as NDJSON, ready for a SIEM. The API can also export CSV.
 - **Verify integrity** checks the log hasn't been tampered with. Each entry is chained to the one before it, so a deleted or edited entry shows up.
 

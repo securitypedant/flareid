@@ -85,13 +85,15 @@ defineRoute(
     tag: "Monitoring",
     permission: "audit:read",
     summary: "Read the audit log",
-    description: `Newest first, with the console's filters. actor: ${Object.keys(LOG_ACTORS).join(", ")}; category: ${Object.keys(LOG_CATEGORIES).join(", ")}; from/to are whole UTC days (YYYY-MM-DD, inclusive).`,
+    description: `Newest first, with the console's filters. outcome: failure, success or info; ip: one address. actor: ${Object.keys(LOG_ACTORS).join(", ")}; category: ${Object.keys(LOG_CATEGORIES).join(", ")}; from/to are whole UTC days (YYYY-MM-DD, inclusive).`,
     query: z.object({
       search: z.string().optional().openapi({ description: "Matches actor, action, target, details or IP." }),
       actor: z.string().optional(),
       category: z.string().optional(),
       from: z.string().optional(),
       to: z.string().optional(),
+      outcome: z.enum(["failure", "success", "info"]).optional(),
+      ip: z.string().optional().openapi({ description: "One IP address; matches LDAP rows that also stored the client's port." }),
       limit: z.string().optional().openapi({ description: "Default 100, at most 500." }),
       offset: z.string().optional(),
     }),
@@ -101,7 +103,7 @@ defineRoute(
     // Clamp into the documented 1..500: a negative limit is SQLite-unlimited.
     const limit = Math.min(Math.max(Number(c.req.query("limit") ?? 100) || 100, 1), 500);
     const offset = Math.max(Number(c.req.query("offset") ?? 0) || 0, 0);
-    const filters = logFilters({ search: c.req.query("search"), actor: c.req.query("actor"), category: c.req.query("category"), from: c.req.query("from"), to: c.req.query("to") });
+    const filters = logFilters(c.req.query());
     const { total, entries } = await queryAuditLog(c.env, filters, limit, offset);
     return c.json({
       total,
@@ -163,11 +165,13 @@ defineRoute(
       category: z.string().optional(),
       from: z.string().optional(),
       to: z.string().optional(),
+      outcome: z.enum(["failure", "success", "info"]).optional(),
+      ip: z.string().optional(),
     }),
     response: z.string().openapi({ description: "NDJSON or CSV body." }),
   },
   async (c) => {
-    const filters = logFilters({ search: c.req.query("search"), actor: c.req.query("actor"), category: c.req.query("category"), from: c.req.query("from"), to: c.req.query("to") });
+    const filters = logFilters(c.req.query());
     const { entries } = await queryAuditLog(c.env, filters, AUDIT_EXPORT_MAX, 0);
     const day = new Date().toISOString().slice(0, 10);
     if (c.req.query("format") === "csv") {
@@ -177,8 +181,8 @@ defineRoute(
         return `"${str.replace(/"/g, '""')}"`;
       };
       const lines = [
-        "at,actor_upn,action,target,ip,user_agent,details,chain_hash",
-        ...entries.map((e) => [e.at, e.actor_upn, e.action, e.target, e.ip, e.user_agent, e.details, e.chain_hash].map(esc).join(",")),
+        "at,actor_upn,action,outcome,target,ip,user_agent,details,chain_hash",
+        ...entries.map((e) => [e.at, e.actor_upn, e.action, e.outcome, e.target, e.ip, e.user_agent, e.details, e.chain_hash].map(esc).join(",")),
       ];
       return new Response(lines.join("\n"), {
         headers: { "content-type": "text/csv; charset=utf-8", "content-disposition": `attachment; filename="flareid-audit-${day}.csv"` },

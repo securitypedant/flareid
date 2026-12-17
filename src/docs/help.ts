@@ -35,6 +35,7 @@ export const ADMIN_HELP: Record<string, string> = {
   security: "/docs/security",
   "security/policies": "/docs/policies",
   "security/risk": "/docs/risk",
+  "security/threats": "/docs/threats",
   "security/factors": "/docs/policies#second-factors",
   "security/roles": "/docs/roles",
   "security/signing-keys": "/docs/signing-keys",

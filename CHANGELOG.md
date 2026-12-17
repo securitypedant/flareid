@@ -4,6 +4,59 @@ Notable changes to FlareID. This project follows [semantic
 versioning](https://semver.org/) from v1.0.0 onward; until then, minor versions
 may break things.
 
+## [4.27.0] - 2026-12-17
+
+### Added
+- **Outcome on every log entry.** Each audit entry is a **Failure** (a
+  refused sign-in, bind, API key or token; a send or sync that errored), a
+  **Success** (an attempt that worked) or **Info**. Existing entries are
+  classified by the migration; the hash chain is unaffected.
+  - The Log page shows a badge per entry and has an **Outcome** filter.
+  - Filtered to failures, it shows failures by service and the top source
+    IPs.
+  - `GET /api/v1/audit` and the export take `outcome` and `ip`, and include
+    `outcome`.
+- **IP investigation.** Every IP in the log links to a page showing:
+  - reverse DNS, with forward confirmation;
+  - whois through RDAP: network, range, owner, country, abuse contact;
+  - Cloudflare's view: ASN, network type, threat intelligence;
+  - what FlareID saw from it in 30 days: failures and successes by service,
+    accounts tried, who signed in from it;
+  - a Block button.
+
+  API: `GET /api/v1/security/ips/{ip}`.
+- **Security → Threats.**
+  - **Suspect IPs** from the audit log: LDAP probing, password spraying,
+    failure bursts and API key guessing, each with an adjustable threshold.
+    IPs that also had a successful sign-in are marked Shared.
+  - **Blocking:** block an IP or range (an IPv6 address blocks its /64),
+    with a reason and an expiry (permanent by default). Your own address
+    and allowlisted addresses are refused.
+  - **Auto-block:** optional per rule, off by default, hourly, 24 hours by
+    default. It never blocks shared or allowlisted IPs.
+  - **Enforcement:**
+    - **Challenge on web** (default): a WAF custom rule on FlareID's
+      hostname gives blocked IPs a Managed Challenge.
+    - **Block everywhere:** IP Access Rules on the zone, which also cover
+      LDAP through Spectrum once the app has IP Access Rules switched on.
+      The page shows each Spectrum app's setting and can switch it on.
+    - The LDAP listener refuses blocked IPs itself in both modes, and with
+      no Cloudflare connection.
+  - **API:** `GET/PUT /api/v1/security/threats`, `GET .../threats/suspects`,
+    `GET/POST /api/v1/security/blocked-ips`,
+    `DELETE /api/v1/security/blocked-ips/{ip}`,
+    `POST .../threats/sync`, and
+    `POST .../threats/spectrum/{app_id}/ip-firewall`.
+- Connect with Cloudflare also asks for `zone.read`, `zone-waf.write`,
+  `firewall-services.write` and `zone-settings.write`. Reconnect once.
+
+### Fixed
+- **LDAP per-IP rate limiting.** LDAP recorded the client's address with its
+  port (`35.206.133.206:2222`), and the port changes on every connection. Per-IP
+  rate limits never added up, and one scanner looked like many addresses.
+  LDAP now records the bare IP. Older entries still match the log's IP filter
+  and the suspect rules.
+
 ## [4.26.0] - 2026-12-17
 
 ### Added

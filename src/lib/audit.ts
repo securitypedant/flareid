@@ -42,6 +42,25 @@ export async function logAuditRaw(
   await insertAudit(env, actor, action, target, details, peer.ip, peer.userAgent);
 }
 
+export type AuditOutcome = "failure" | "success" | "info";
+
+const FAILURE = /fail|denied|reject|refused|rate_limited|error|invalid|unauthorized|forbidden|_reuse$/;
+const SUCCESS = /success|succeeded|granted|approved|issued|verified|completed/;
+const SUCCESS_ACTIONS = new Set(["oauth.client_credentials", "oauth.device_token", "login.mfa_backup_code_used", "login.mfa_skipped_trusted_device", "admin.step_up"]);
+
+/**
+ * Whether an audited action was a failure (a refused sign-in, bind, key or
+ * token; a send or sync that errored), a success (an attempt that worked:
+ * signed in, bound, token issued) or just information (changes, runs). From
+ * the action name alone - migration 0066 applies the same patterns to rows
+ * written before the column existed, so keep the two in step.
+ */
+export function auditOutcome(action: string): AuditOutcome {
+  if (FAILURE.test(action) || action === "federation.no_account") return "failure";
+  if (SUCCESS.test(action) || SUCCESS_ACTIONS.has(action)) return "success";
+  return "info";
+}
+
 function auditDigest(at: string, actorUserId: number | null, actorUpn: string | null, action: string, target: string | null, details: string | null, ip: string | null, userAgent: string | null): Promise<string> {
   return sha256Hex([at, actorUserId ?? "", actorUpn ?? "", action, target ?? "", details ?? "", ip ?? "", userAgent ?? ""].join("|"));
 }
@@ -61,9 +80,9 @@ async function insertAudit(env: Env, actor: UserRow | { id: number | null; upn: 
   const prev = await env.DB.prepare("SELECT chain_hash FROM audit_log WHERE chain_hash IS NOT NULL ORDER BY id DESC LIMIT 1").first<{ chain_hash: string }>();
   const chainHash = await sha256Hex(`${prev?.chain_hash ?? ""}|${digest}`);
   await env.DB.prepare(
-    "INSERT INTO audit_log (at, actor_user_id, actor_upn, action, target, details, ip, user_agent, chain_hash) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)"
+    "INSERT INTO audit_log (at, actor_user_id, actor_upn, action, target, details, ip, user_agent, chain_hash, outcome) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
   )
-    .bind(at, actor?.id ?? null, actor?.upn ?? null, action, targetVal, detailsVal, ip, uaVal, chainHash)
+    .bind(at, actor?.id ?? null, actor?.upn ?? null, action, targetVal, detailsVal, ip, uaVal, chainHash, auditOutcome(action))
     .run();
   recordEvent(env, action); // audited actions double as live metrics (lib/metrics.ts)
 }

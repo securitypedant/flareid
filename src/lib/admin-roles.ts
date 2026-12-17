@@ -96,6 +96,7 @@ const PATH_AREAS: [string, Area][] = [
   ["/admin/security", "security"],
   ["/admin/branding", "branding"],
   ["/admin/audit", "audit"],
+  ["/admin/ip", "audit"],
   ["/admin/log", "audit"],
   ["/admin/performance", "performance"],
 ];

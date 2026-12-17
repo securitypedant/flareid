@@ -14,6 +14,7 @@ import "../api/monitoring.js";
 import "../api/ldap.js";
 import "../api/cfone.js";
 import "../api/risk.js";
+import "../api/threats.js";
 import "../api/backup.js";
 import "../api/ssf.js";
 import { auditActor, bootstrapTokenValid } from "../lib/api-auth.js";

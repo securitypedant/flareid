@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "FlareID provisioning API",
-    "version": "4.26.0",
+    "version": "4.27.0",
     "description": "Everything the admin console does, without a browser. JSON in, JSON out; every mutation is audited against the token that made it. Each operation's `x-permission` names the permission it needs (see Permissions in docs/api.md): `<area>:read` or `<area>:write`, where write implies read, and `*` (an `admin` key) grants everything. The original scopes (`directory:read`, `directory:write`, `clients:write`, `settings:write`, `admin`) are shorthand for sets of permissions and keep working.",
     "license": {
       "name": "Apache-2.0",
@@ -107,6 +107,10 @@
     {
       "name": "Security",
       "description": "Password, session, rate-limit and audit settings; authentication policies and factors."
+    },
+    {
+      "name": "Threats",
+      "description": "Suspect source IPs found in the audit log, blocking them (pushed to Cloudflare as a WAF custom rule or IP Access Rules, and refused by the LDAP listener), and investigating an IP: reverse DNS, whois, Cloudflare's view and FlareID's own activity from it."
     },
     {
       "name": "Risk",
@@ -2131,6 +2135,15 @@
               "string",
               "null"
             ]
+          },
+          "outcome": {
+            "type": "string",
+            "enum": [
+              "failure",
+              "success",
+              "info"
+            ],
+            "description": "Whether the action was a failure (a refused sign-in, bind, key or token; an errored send or sync), a success (an attempt that worked) or information."
           }
         },
         "required": [
@@ -2140,7 +2153,8 @@
           "action",
           "target",
           "ip",
-          "user_agent"
+          "user_agent",
+          "outcome"
         ]
       },
       "LdapApp": {
@@ -2587,6 +2601,55 @@
           "updated_at",
           "reasons",
           "manual"
+        ]
+      },
+      "ThreatSettings": {
+        "type": "object",
+        "additionalProperties": {},
+        "description": "enforcement (`challenge`: a WAF custom rule gives blocked IPs a Managed Challenge on FlareID's hostname; `block`: IP Access Rules block them on the zone), rules {ldap_scan|password_spray|failure_burst|api_key_guessing: {enabled, autoBlock, count, windowMinutes}}, autoBlockHours and defaultBlockHours (0 = permanent), allowlist (IPs and CIDRs never blocked). Omitted fields keep their current value."
+      },
+      "BlockedIp": {
+        "type": "object",
+        "properties": {
+          "ip": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "source": {
+            "type": "string"
+          },
+          "created_by": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "created_at": {
+            "type": "string"
+          },
+          "expires_at": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "cf_rule_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "ip",
+          "reason",
+          "source",
+          "created_by",
+          "created_at",
+          "expires_at",
+          "cf_rule_id"
         ]
       },
       "SsfStream": {
@@ -16157,7 +16220,7 @@
           "Monitoring"
         ],
         "summary": "Read the audit log",
-        "description": "Newest first, with the console's filters. actor: people, api, system; category: login, user, group, directory, api, api_key, oidc, oauth, saml, scim, ldap, settings, domain, schema, idp; from/to are whole UTC days (YYYY-MM-DD, inclusive).",
+        "description": "Newest first, with the console's filters. outcome: failure, success or info; ip: one address. actor: people, api, system; category: login, user, group, directory, api, api_key, oidc, oauth, saml, scim, ldap, settings, domain, schema, idp, threat; from/to are whole UTC days (YYYY-MM-DD, inclusive).",
         "security": [
           {
             "bearer": []
@@ -16205,6 +16268,29 @@
             },
             "required": false,
             "name": "to",
+            "in": "query"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "enum": [
+                "failure",
+                "success",
+                "info"
+              ]
+            },
+            "required": false,
+            "name": "outcome",
+            "in": "query"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "description": "One IP address; matches LDAP rows that also stored the client's port."
+            },
+            "required": false,
+            "description": "One IP address; matches LDAP rows that also stored the client's port.",
+            "name": "ip",
             "in": "query"
           },
           {
@@ -16454,6 +16540,27 @@
             },
             "required": false,
             "name": "to",
+            "in": "query"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "enum": [
+                "failure",
+                "success",
+                "info"
+              ]
+            },
+            "required": false,
+            "name": "outcome",
+            "in": "query"
+          },
+          {
+            "schema": {
+              "type": "string"
+            },
+            "required": false,
+            "name": "ip",
             "in": "query"
           }
         ],
@@ -19527,6 +19634,819 @@
           },
           "404": {
             "description": "No such object.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/security/threats": {
+      "get": {
+        "tags": [
+          "Threats"
+        ],
+        "summary": "Read the threat settings",
+        "description": "The settings, the rule catalogue, and the outcome of the last push to Cloudflare.",
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-permission": "security:read",
+        "responses": {
+          "200": {
+            "description": "Success.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "settings": {
+                      "$ref": "#/components/schemas/ThreatSettings"
+                    },
+                    "rules": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "key": {
+                            "type": "string"
+                          },
+                          "label": {
+                            "type": "string"
+                          },
+                          "description": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "key",
+                          "label",
+                          "description"
+                        ]
+                      }
+                    },
+                    "enforcement_status": {
+                      "type": [
+                        "object",
+                        "null"
+                      ],
+                      "properties": {
+                        "at": {
+                          "type": "string"
+                        },
+                        "ok": {
+                          "type": "boolean"
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "zone": {
+                          "type": "string"
+                        },
+                        "host": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "at",
+                        "ok",
+                        "message"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "settings",
+                    "rules",
+                    "enforcement_status"
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request (`invalid_request`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing, unknown, revoked or expired token.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The token lacks the permission, or the action needs `*` (admin) because it touches an administrator.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "Threats"
+        ],
+        "summary": "Change the threat settings",
+        "description": "Merged over the current settings. Changing `enforcement` re-pushes the blocks to Cloudflare in the new form and removes the old one.",
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-permission": "security:write",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "settings": {
+                    "$ref": "#/components/schemas/ThreatSettings"
+                  }
+                },
+                "required": [
+                  "settings"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Success.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "ok": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    },
+                    "settings": {
+                      "$ref": "#/components/schemas/ThreatSettings"
+                    }
+                  },
+                  "required": [
+                    "ok",
+                    "settings"
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request (`invalid_request`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing, unknown, revoked or expired token.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The token lacks the permission, or the action needs `*` (admin) because it touches an administrator.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/security/threats/suspects": {
+      "get": {
+        "tags": [
+          "Threats"
+        ],
+        "summary": "List suspect IPs",
+        "description": "Source IPs matching an enabled rule, from the audit log: which rules and why, failures, accounts tried, services, first and last seen, successes from the same IP (a shared address when above 0), and whether it's blocked or allowlisted.",
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-permission": "security:read",
+        "responses": {
+          "200": {
+            "description": "Success.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "suspects": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "ip": {
+                            "type": "string"
+                          },
+                          "rules": {
+                            "type": "array",
+                            "items": {
+                              "type": "object",
+                              "properties": {
+                                "key": {
+                                  "type": "string"
+                                },
+                                "label": {
+                                  "type": "string"
+                                },
+                                "detail": {
+                                  "type": "string"
+                                }
+                              },
+                              "required": [
+                                "key",
+                                "label",
+                                "detail"
+                              ]
+                            }
+                          },
+                          "failures": {
+                            "type": "number"
+                          },
+                          "accounts": {
+                            "type": "number"
+                          },
+                          "services": {
+                            "type": "array",
+                            "items": {
+                              "type": "string"
+                            }
+                          },
+                          "first_seen": {
+                            "type": "string"
+                          },
+                          "last_seen": {
+                            "type": "string"
+                          },
+                          "successes": {
+                            "type": "number"
+                          },
+                          "blocked": {
+                            "type": "boolean"
+                          },
+                          "allowlisted_by": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          }
+                        },
+                        "required": [
+                          "ip",
+                          "rules",
+                          "failures",
+                          "accounts",
+                          "services",
+                          "first_seen",
+                          "last_seen",
+                          "successes",
+                          "blocked",
+                          "allowlisted_by"
+                        ]
+                      }
+                    }
+                  },
+                  "required": [
+                    "suspects"
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request (`invalid_request`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing, unknown, revoked or expired token.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The token lacks the permission, or the action needs `*` (admin) because it touches an administrator.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/security/blocked-ips": {
+      "get": {
+        "tags": [
+          "Threats"
+        ],
+        "summary": "List blocked IPs",
+        "description": "Active blocks, newest first. `expires_at` null is permanent; `source` is `manual` or `auto:<rule>`.",
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-permission": "security:read",
+        "responses": {
+          "200": {
+            "description": "Success.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "blocked": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/BlockedIp"
+                      }
+                    }
+                  },
+                  "required": [
+                    "blocked"
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request (`invalid_request`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing, unknown, revoked or expired token.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The token lacks the permission, or the action needs `*` (admin) because it touches an administrator.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "Threats"
+        ],
+        "summary": "Block an IP or range",
+        "description": "An IPv4 address or CIDR (/8 or narrower), or an IPv6 address (blocks its /64) or CIDR (/32 or narrower). `hours` 0 or omitted is permanent. Refused for an allowlisted address or the caller's own. Pushed to Cloudflare straight after.",
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-permission": "security:write",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "ip": {
+                    "type": "string"
+                  },
+                  "reason": {
+                    "type": "string"
+                  },
+                  "hours": {
+                    "type": "number",
+                    "minimum": 0,
+                    "maximum": 8760
+                  }
+                },
+                "required": [
+                  "ip"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Success.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BlockedIp"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request (`invalid_request`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing, unknown, revoked or expired token.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The token lacks the permission, or the action needs `*` (admin) because it touches an administrator.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/security/blocked-ips/{ip}": {
+      "delete": {
+        "tags": [
+          "Threats"
+        ],
+        "summary": "Unblock an IP or range",
+        "description": "The IP or CIDR as listed (URL-encode the slash: `203.0.113.0%2F24`).",
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-permission": "security:write",
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "description": "ip"
+            },
+            "required": true,
+            "description": "ip",
+            "name": "ip",
+            "in": "path"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "ok": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    }
+                  },
+                  "required": [
+                    "ok"
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request (`invalid_request`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing, unknown, revoked or expired token.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The token lacks the permission, or the action needs `*` (admin) because it touches an administrator.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such object.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/security/threats/sync": {
+      "post": {
+        "tags": [
+          "Threats"
+        ],
+        "summary": "Push blocks to Cloudflare now",
+        "description": "Makes Cloudflare match the blocks (WAF custom rule or IP Access Rules) and reports the outcome. Also runs after every change.",
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-permission": "security:write",
+        "responses": {
+          "200": {
+            "description": "Success.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": [
+                    "object",
+                    "null"
+                  ],
+                  "properties": {
+                    "at": {
+                      "type": "string"
+                    },
+                    "ok": {
+                      "type": "boolean"
+                    },
+                    "message": {
+                      "type": "string"
+                    },
+                    "zone": {
+                      "type": "string"
+                    },
+                    "host": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "at",
+                    "ok",
+                    "message"
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request (`invalid_request`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing, unknown, revoked or expired token.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The token lacks the permission, or the action needs `*` (admin) because it touches an administrator.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/security/threats/spectrum/{app_id}/ip-firewall": {
+      "post": {
+        "tags": [
+          "Threats"
+        ],
+        "summary": "Turn on IP Access Rules for a Spectrum app",
+        "description": "Block mode relies on it for LDAP: Spectrum ignores IP Access Rules until the app has `ip_firewall` on.",
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-permission": "security:write",
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "description": "app_id"
+            },
+            "required": true,
+            "description": "app_id",
+            "name": "app_id",
+            "in": "path"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "ok": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    }
+                  },
+                  "required": [
+                    "ok"
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request (`invalid_request`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing, unknown, revoked or expired token.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The token lacks the permission, or the action needs `*` (admin) because it touches an administrator.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/security/ips/{ip}": {
+      "get": {
+        "tags": [
+          "Threats"
+        ],
+        "summary": "Investigate an IP",
+        "description": "Reverse DNS (forward-confirmed or not), whois through RDAP (network, range, owner, abuse contact), Cloudflare's view when connected (ASN, network type, threat intelligence), what FlareID saw from it in the last 30 days, and whether it's blocked or allowlisted. External lookups are cached for a day; a failed one comes back as `{error}`.",
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-permission": "audit:read",
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "description": "ip"
+            },
+            "required": true,
+            "description": "ip",
+            "name": "ip",
+            "in": "path"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": {}
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request (`invalid_request`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing, unknown, revoked or expired token.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The token lacks the permission, or the action needs `*` (admin) because it touches an administrator.",
             "content": {
               "application/json": {
                 "schema": {

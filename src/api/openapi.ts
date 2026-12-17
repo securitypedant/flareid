@@ -96,6 +96,7 @@ export const TAGS = [
   { name: "API keys", description: "Bearer tokens for this API." },
   { name: "Branding", description: "The default brand and per-domain brands: app name, logo, sign-in page colours, custom CSS, email accent; email templates." },
   { name: "Security", description: "Password, session, rate-limit and audit settings; authentication policies and factors." },
+  { name: "Threats", description: "Suspect source IPs found in the audit log, blocking them (pushed to Cloudflare as a WAF custom rule or IP Access Rules, and refused by the LDAP listener), and investigating an IP: reverse DNS, whois, Cloudflare's view and FlareID's own activity from it." },
   { name: "Risk", description: "The user risk engine: signals with points that decay, levels (Low, Medium, High) that decide what a person may do and feed the User Risk groups and Cloudflare lists, and each person's risk and history." },
   { name: "Roles", description: "Admin roles: permission sets granted to groups." },
   { name: "Signing keys", description: "Token signing keys (public parts only)." },

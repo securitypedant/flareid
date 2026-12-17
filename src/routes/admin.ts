@@ -1,5 +1,5 @@
 import { accountScope, EMAIL_OTP_MINUTES, maskEmail, sendEmailOtp, userHasEmailOtp, verifyEmailOtp } from "../lib/email-otp.js";
-import { clearRateKey, rateKeyOverLimit, recordRateAttempt } from "../lib/rate-limit.js";
+import { clearRateKey, getClientIp, rateKeyOverLimit, recordRateAttempt } from "../lib/rate-limit.js";
 import { verifyPassword } from "../lib/password.js";
 import { claimTotpCounter, matchTotpCounter } from "../lib/totp.js";
 import { hasUnusedBackupCodes, verifyAndConsumeBackupCode } from "../lib/backup-codes.js";
@@ -41,6 +41,7 @@ import { SOCIAL_PROVIDERS, socialIssuer, socialMeta, socialProvider, type Social
 import { campaignItems, closeCampaign, createCampaign, decideAccessRequest, decideCertItem, getAccessRequest, getCampaign, listAccessRequests, listCampaigns } from "../lib/access.js";
 import { cfOAuthClient, cfOAuthComplete, cfOAuthDisconnect, cfOAuthRedirectUri, cfOAuthStartUrl, CF_OAUTH_SCOPES, saveCfOAuthClient } from "../lib/cf-oauth.js";
 import { setupAccessLogin } from "../lib/cf-setup.js";
+import { activeBlocks, bareIp, blockIp, enableSpectrumIpFirewall, enforcementStatus, findSuspects, getThreatSettings, investigateIp, isIp, saveThreatSettings, spectrumApps, syncEnforcement, THREAT_RULES, ThreatError, unblockIp } from "../lib/threats.js";
 import { ensureRiskGroups, getRiskSettings, normalizeRiskSettings, riskSourceStatus, previewRiskSettings, RATED_LEVELS, saveRiskSettings, SIGNAL_BY_KEY, SIGNALS as RISK_SIGNALS, simulateScenario, superAdminsLockedOut, sweepRisk, usersAtRisk, type RiskSettings, type ScenarioStep, type SignalKey, clearRisk, isRiskLevel, levelLabel, removeManualRisk, RISK_LEVELS, riskPolicyFor, setManualRisk, userRiskHistory, userRiskView, type RiskHistoryItem, type RiskLevel, type UserRiskView } from "../lib/risk.js";
 import { ACCESS_APPS_SYNC_HOURS, accessAppHref, accessAppsSyncHours, accessJwtFor, cfOneClearCaches, cfOneReady, configureAccessApp, enabledListSyncs, flagUser, getCfOne, grantHints, LIST_SYNCS, listAccessApps, listSyncStatus, riskScoreFor, saveCfOne, setEnabledListSyncs, sweepWatchlist, syncAccessApps, syncLists, unflagUser, watchedUser, watchlist } from "../lib/cfone.js";
 import { drainSsfOutbox } from "../lib/ssf.js";
@@ -165,7 +166,7 @@ import {
 import { isValidMappingTarget } from "../lib/scim-mapping.js";
 import { EXPRESSION_FUNCTIONS } from "../lib/expr.js";
 import { listSigningKeys, RETIRED_PUBLISH_HOURS, SIGNING_ALGS } from "../lib/signing-keys.js";
-import { DASHBOARD_DAYS, LOG_ACTORS, LOG_CATEGORIES, logFilters, overviewStats, PERF_RANGES, performanceReport, queryAuditLog } from "../services/monitoring.js";
+import { auditBreakdown, DASHBOARD_DAYS, LOG_ACTORS, LOG_CATEGORIES, LOG_OUTCOMES, logFilters, overviewStats, PERF_RANGES, performanceReport, queryAuditLog } from "../services/monitoring.js";
 
 export { validFrontchannelUri };
 
@@ -633,7 +634,7 @@ function adminNav(active: string, sub = "", visible?: Set<string>, pending = 0) 
           .join("");
       }
       if (key === "security" && active === "security") {
-        return link + [["settings", "/admin/security", "Settings"], ["policies", "/admin/security/policies", "Policies"], ["factors", "/admin/security/factors", "Factors"], ["risk", "/admin/security/risk", "Risk engine"], ["roles", "/admin/security/roles", "Roles"], ["signing-keys", "/admin/security/signing-keys", "Signing keys"]]
+        return link + [["settings", "/admin/security", "Settings"], ["policies", "/admin/security/policies", "Policies"], ["factors", "/admin/security/factors", "Factors"], ["risk", "/admin/security/risk", "Risk engine"], ["threats", "/admin/security/threats", "Threats"], ["roles", "/admin/security/roles", "Roles"], ["signing-keys", "/admin/security/signing-keys", "Signing keys"]]
           .map(([k, h, l]) => `<a href="${h}" class="sub${(sub || "settings") === k ? " active" : ""}">${l}</a>`)
           .join("");
       }
@@ -6885,6 +6886,258 @@ async function riskEnginePage(c: Context<{ Bindings: Env }>, s: RiskSettings, x:
   );
 }
 
+// ---------- Threats (lib/threats.ts) ----------
+
+const BLOCK_EXPIRY: [number, string][] = [[1, "1 hour"], [24, "24 hours"], [168, "7 days"], [720, "30 days"], [0, "Permanent"]];
+
+function expirySelect(name: string, hours: number): string {
+  const opts = BLOCK_EXPIRY.some(([h]) => h === hours) ? BLOCK_EXPIRY : [...BLOCK_EXPIRY, [hours, `${hours} hours`] as [number, string]];
+  return `<select name="${name}" style="margin:0; width:auto;">${opts.map(([h, l]) => `<option value="${h}"${h === hours ? " selected" : ""}>${l}</option>`).join("")}</select>`;
+}
+
+/** A same-site console path to return to after a block or unblock, or the Threats page. */
+function threatsBack(raw: unknown): string {
+  const v = String(raw ?? "");
+  return /^\/admin\/(ip\/[0-9a-fA-F:.%]+|security\/threats)$/.test(v) ? v : "/admin/security/threats";
+}
+
+function blockForm(ip: string, hours: number, back: string, reason = ""): string {
+  return `<form method="POST" action="/admin/security/threats/block" class="row" style="gap:6px; margin:0; flex-wrap:nowrap;">
+    <input type="hidden" name="ip" value="${escapeHtml(ip)}" /><input type="hidden" name="reason" value="${escapeHtml(reason)}" /><input type="hidden" name="back" value="${escapeHtml(back)}" />
+    ${expirySelect("hours", hours)}<button class="danger small" type="submit">Block</button>
+  </form>`;
+}
+
+function unblockForm(ip: string, back: string): string {
+  return `<form method="POST" action="/admin/security/threats/unblock" style="margin:0;"><input type="hidden" name="ip" value="${escapeHtml(ip)}" /><input type="hidden" name="back" value="${escapeHtml(back)}" /><button class="secondary small" type="submit">Unblock</button></form>`;
+}
+
+const ipLink = (ip: string) => (ip.includes("/") ? escapeHtml(ip) : `<a href="/admin/ip/${encodeURIComponent(ip)}">${escapeHtml(ip)}</a>`);
+
+admin.get("/admin/security/threats", async (c) => {
+  const s = await getThreatSettings(c.env);
+  const [suspects, blocks, status] = await Promise.all([findSuspects(c.env, s), activeBlocks(c.env), enforcementStatus(c.env)]);
+  const spectrum = s.enforcement === "block" ? await spectrumApps(c.env) : null;
+  const q = (k: string) => c.req.query(k);
+  const back = "/admin/security/threats";
+  return c.html(
+    layout(
+      c,
+      "Threats",
+      `
+      ${q("saved") ? successBanner("Saved.") : ""}${q("blocked") ? successBanner(`Blocked ${escapeHtml(q("blocked")!)}.`) : ""}${q("unblocked") ? successBanner(`Unblocked ${escapeHtml(q("unblocked")!)}.`) : ""}${q("synced") ? successBanner("Pushed to Cloudflare.") : ""}
+      ${q("error") ? `<p class="error">${escapeHtml(q("error")!)}</p>` : ""}
+      ${cardSection(`
+        <h2>Enforcement</h2>
+        <p class="muted" style="margin-top:0;">${s.enforcement === "challenge" ? "<strong>Challenge on web:</strong> a WAF custom rule on FlareID's hostname gives blocked IPs a Managed Challenge. The LDAP listener refuses them outright." : "<strong>Block everywhere:</strong> IP Access Rules block them on the zone - web, and LDAP once the Spectrum app has IP Access Rules switched on. The LDAP listener refuses them too."}</p>
+        ${status ? `<p style="margin-bottom:8px;${status.ok ? "" : " color:var(--fi-red);"}">${status.ok ? "" : "<strong>Last push failed:</strong> "}${escapeHtml(status.message)} <span class="muted" style="font-size:12px;">(${ts(status.at)})</span></p>` : '<p class="muted">Not pushed to Cloudflare yet.</p>'}
+        ${
+          spectrum
+            ? "error" in spectrum
+              ? `<p class="muted">Couldn't read the zone's Spectrum apps: ${escapeHtml(spectrum.error)}. Check the LDAP app has <strong>IP Access Rules</strong> on (Spectrum &rarr; the app &rarr; Advanced options).</p>`
+              : spectrum.length
+                ? `<table><thead><tr><th>Spectrum app</th><th>Protocol</th><th>IP Access Rules</th><th></th></tr></thead><tbody>${spectrum.map((a) => `<tr><td>${escapeHtml(a.hostname)}</td><td>${escapeHtml(a.protocol)}</td><td>${a.ipFirewall ? '<span class="badge badge-active">On</span>' : '<span class="badge badge-disabled">Off - blocks don\'t apply to it</span>'}</td><td>${a.ipFirewall ? "" : `<form method="POST" action="/admin/security/threats/spectrum" style="margin:0;"><input type="hidden" name="app_id" value="${escapeHtml(a.id)}" /><button class="secondary small" type="submit">Turn on</button></form>`}</td></tr>`).join("")}</tbody></table>`
+                : ""
+            : ""
+        }
+        <form method="POST" action="/admin/security/threats/sync" style="margin:0;"><button class="secondary" type="submit">Push to Cloudflare now</button></form>
+      `)}
+      ${cardSection(`
+        <h2>Suspect IPs</h2>
+        <p class="muted" style="margin-top:0;">Source IPs matching a rule below, from the audit log. Investigate one by clicking it. <strong>Shared</strong> means someone also signed in successfully from it (an office, a mobile network) - blocking it would hit them too.</p>
+        ${
+          suspects.length
+            ? `<table><thead><tr><th>IP</th><th>Why</th><th>Failures</th><th>Accounts</th><th>Services</th><th>Last seen</th><th></th></tr></thead><tbody>
+          ${suspects
+            .map(
+              (x) => `<tr>
+            <td>${ipLink(x.ip)}${x.successes ? ' <span class="badge badge-pending" title="Successful sign-ins from this IP too">Shared</span>' : ""}</td>
+            <td>${x.rules.map((r) => `<div><strong>${escapeHtml(r.label)}</strong> <span class="muted">${escapeHtml(r.detail)}</span></div>`).join("")}</td>
+            <td>${x.failures}</td><td>${x.accounts}</td><td class="muted">${escapeHtml(x.services.join(", "))}</td><td class="muted">${ts(x.lastSeen)}</td>
+            <td>${x.blocked ? '<span class="badge badge-disabled">Blocked</span>' : x.allowlistedBy ? '<span class="badge badge-neutral">Allowlisted</span>' : blockForm(x.ip, s.defaultBlockHours, back, x.rules.map((r) => `${r.label}: ${r.detail}`).join("; "))}</td>
+          </tr>`
+            )
+            .join("")}
+          </tbody></table>`
+            : '<p class="muted">Nothing matches the rules right now.</p>'
+        }
+      `)}
+      ${cardSection(`
+        <h2>Blocked IPs</h2>
+        ${
+          blocks.length
+            ? `<table><thead><tr><th>IP</th><th>Reason</th><th>By</th><th>Since</th><th>Expires</th><th></th></tr></thead><tbody>
+          ${blocks.map((b) => `<tr><td>${ipLink(b.ip)}</td><td class="muted">${escapeHtml(b.reason)}</td><td>${b.source.startsWith("auto:") ? '<span class="badge badge-neutral">Auto-block</span>' : escapeHtml(b.created_by ?? "")}</td><td class="muted">${ts(b.created_at)}</td><td class="muted">${b.expires_at ? ts(b.expires_at) : "Never"}</td><td>${unblockForm(b.ip, back)}</td></tr>`).join("")}
+          </tbody></table>`
+            : '<p class="muted">Nothing is blocked.</p>'
+        }
+        <h3>Block an IP or range</h3>
+        <form method="POST" action="/admin/security/threats/block" class="row" style="gap:8px; align-items:flex-end;">
+          <div><label for="block_ip">IP or CIDR</label><input id="block_ip" name="ip" required placeholder="203.0.113.7 or 203.0.113.0/24" style="margin:0; width:240px;" /></div>
+          <div style="flex:1;"><label for="block_reason">Reason</label><input id="block_reason" name="reason" placeholder="Why (shown in the audit log)" style="margin:0;" /></div>
+          <div><label>Expires</label>${expirySelect("hours", s.defaultBlockHours)}</div>
+          <button class="danger" type="submit">Block</button>
+        </form>
+        <p class="muted" style="margin-bottom:0;">A single IPv6 address blocks its /64. You can't block your own address or one on the allowlist.</p>
+      `)}
+      <form method="POST" action="/admin/security/threats">
+      ${cardSection(`
+        <h2>Settings</h2>
+        <label>Enforcement</label>
+        <label class="check-row"><input type="radio" name="enforcement" value="challenge"${s.enforcement === "challenge" ? " checked" : ""} /> Challenge on web (WAF custom rule, Managed Challenge); LDAP refused by FlareID</label>
+        <label class="check-row"><input type="radio" name="enforcement" value="block"${s.enforcement === "block" ? " checked" : ""} /> Block everywhere (IP Access Rules on the zone: web and LDAP through Spectrum)</label>
+        <h3>Rules</h3>
+        <table><thead><tr><th>Suggest</th><th>Auto-block</th><th>Rule</th><th>Threshold</th><th>Within minutes</th></tr></thead><tbody>
+          ${THREAT_RULES.map((d) => {
+            const r = s.rules[d.key];
+            return `<tr>
+              <td><input type="checkbox" name="rule_${d.key}_enabled" value="1"${r.enabled ? " checked" : ""} /></td>
+              <td><input type="checkbox" name="rule_${d.key}_auto" value="1"${r.autoBlock ? " checked" : ""} /></td>
+              <td><strong>${escapeHtml(d.label)}</strong><br /><span class="muted">${escapeHtml(d.description)}</span></td>
+              <td><span class="muted">${escapeHtml(d.countLabel)}</span> <input type="number" name="rule_${d.key}_count" value="${r.count}" min="1" max="100000" style="width:80px; margin:0;" /></td>
+              <td><input type="number" name="rule_${d.key}_window" value="${r.windowMinutes}" min="5" max="1440" style="width:80px; margin:0;" /></td>
+            </tr>`;
+          }).join("")}
+        </tbody></table>
+        <p class="muted">Auto-block runs every hour. It never blocks an allowlisted IP, or one someone signed in from successfully in the window.</p>
+        <div class="field-row">
+          <div><label>Automatic blocks last</label>${expirySelect("auto_hours", s.autoBlockHours)}</div>
+          <div><label>Manual blocks default to</label>${expirySelect("default_hours", s.defaultBlockHours)}</div>
+        </div>
+        <label for="allowlist">Allowlist</label>
+        <textarea id="allowlist" name="allowlist" rows="4" placeholder="One IP or CIDR per line: offices, monitoring, partners">${escapeHtml(s.allowlist.join("\n"))}</textarea>
+        <button type="submit">Save</button>
+      `)}
+      </form>
+      `,
+      [{ label: "Admin", href: "/admin" }, SECURITY_CRUMB, { label: "Threats" }]
+    )
+  );
+});
+
+admin.post("/admin/security/threats", async (c) => {
+  const b = await c.req.parseBody();
+  const rules: Record<string, unknown> = {};
+  for (const d of THREAT_RULES) rules[d.key] = { enabled: b[`rule_${d.key}_enabled`] === "1", autoBlock: b[`rule_${d.key}_auto`] === "1", count: Number(b[`rule_${d.key}_count`]), windowMinutes: Number(b[`rule_${d.key}_window`]) };
+  const before = await getThreatSettings(c.env);
+  const saved = await saveThreatSettings(c.env, { enforcement: b.enforcement, rules, autoBlockHours: Number(b.auto_hours), defaultBlockHours: Number(b.default_hours), allowlist: String(b.allowlist ?? "").split(/[\s,]+/) });
+  await audit(consoleCtx(c), "threat.settings_changed", "threats", { enforcement: saved.enforcement, auto_block: THREAT_RULES.filter((d) => saved.rules[d.key].autoBlock).map((d) => d.key), allowlist: saved.allowlist.length });
+  if (saved.enforcement !== before.enforcement) c.executionCtx.waitUntil(syncEnforcement(c.env).catch(() => undefined));
+  return c.redirect("/admin/security/threats?saved=1", 302);
+});
+
+admin.post("/admin/security/threats/block", async (c) => {
+  const b = await c.req.parseBody();
+  const back = threatsBack(b.back);
+  const sep = back.includes("?") ? "&" : "?";
+  try {
+    const row = await blockIp(c.env, c.get("user"), { ip: String(b.ip ?? ""), reason: String(b.reason ?? ""), hours: Number(b.hours) || 0 }, getClientIp(c.req.raw), c.req.raw);
+    c.executionCtx.waitUntil(syncEnforcement(c.env).catch(() => undefined));
+    return c.redirect(`${back}${sep}blocked=${encodeURIComponent(row.ip)}`, 302);
+  } catch (e) {
+    if (e instanceof ThreatError) return c.redirect(`${back}${sep}error=${encodeURIComponent(e.message)}`, 302);
+    throw e;
+  }
+});
+
+admin.post("/admin/security/threats/unblock", async (c) => {
+  const b = await c.req.parseBody();
+  const back = threatsBack(b.back);
+  const ip = String(b.ip ?? "");
+  await unblockIp(c.env, c.get("user"), ip, c.req.raw);
+  c.executionCtx.waitUntil(syncEnforcement(c.env).catch(() => undefined));
+  return c.redirect(`${back}${back.includes("?") ? "&" : "?"}unblocked=${encodeURIComponent(ip)}`, 302);
+});
+
+admin.post("/admin/security/threats/sync", async (c) => {
+  const st = await syncEnforcement(c.env);
+  return c.redirect(st.ok ? "/admin/security/threats?synced=1" : `/admin/security/threats?error=${encodeURIComponent(st.message)}`, 302);
+});
+
+admin.post("/admin/security/threats/spectrum", async (c) => {
+  const b = await c.req.parseBody();
+  try {
+    await enableSpectrumIpFirewall(c.env, String(b.app_id ?? ""));
+    await audit(consoleCtx(c), "threat.spectrum_ip_firewall_enabled", String(b.app_id ?? ""));
+    return c.redirect("/admin/security/threats?saved=1", 302);
+  } catch (e) {
+    return c.redirect(`/admin/security/threats?error=${encodeURIComponent(`Couldn't change the Spectrum app: ${e instanceof Error ? e.message : String(e)}. Turn on IP Access Rules in the Cloudflare dashboard (Spectrum, the app, Advanced options).`)}`, 302);
+  }
+});
+
+admin.get("/admin/ip/:ip", async (c) => {
+  const ip = decodeURIComponent(c.req.param("ip"));
+  if (!isIp(ip)) return consoleError(c, `"${ip}" isn't an IP address.`, 400);
+  const r = await investigateIp(c.env, ip);
+  const s = await getThreatSettings(c.env);
+  const q = (k: string) => c.req.query(k);
+  const back = `/admin/ip/${encodeURIComponent(ip)}`;
+  const err = (x: { error: string }) => `<p class="muted">Lookup failed: ${escapeHtml(x.error)}</p>`;
+  const row = (label: string, value: string | null | undefined) => (value ? `<tr><td class="muted" style="width:180px;">${label}</td><td>${value}</td></tr>` : "");
+  const a = r.activity;
+  return c.html(
+    layout(
+      c,
+      ip,
+      `
+      ${q("blocked") ? successBanner(`Blocked ${escapeHtml(q("blocked")!)}.`) : ""}${q("unblocked") ? successBanner("Unblocked.") : ""}${q("error") ? `<p class="error">${escapeHtml(q("error")!)}</p>` : ""}
+      ${cardSection(`
+        <div class="row between" style="margin:0;">
+          <h2 style="margin:0;">${escapeHtml(ip)} ${r.blocked ? '<span class="badge badge-disabled">Blocked</span>' : ""}${r.allowlistedBy ? ' <span class="badge badge-neutral">Allowlisted</span>' : ""}</h2>
+          <div class="row" style="gap:8px; margin:0;">
+            <a class="muted" href="/admin/audit?ip=${encodeURIComponent(ip)}">All log entries</a>
+            <a class="muted" href="/admin/audit?ip=${encodeURIComponent(ip)}&outcome=failure">Failures</a>
+            ${r.blocked ? unblockForm(r.blocked.ip, back) : r.allowlistedBy ? "" : blockForm(ip, s.defaultBlockHours, back, "Blocked after investigation")}
+          </div>
+        </div>
+        ${r.blocked ? `<p class="muted" style="margin-bottom:0;">Blocked ${r.blocked.ip !== ip ? `as part of ${escapeHtml(r.blocked.ip)} ` : ""}${r.blocked.created_by ? `by ${escapeHtml(r.blocked.created_by)} ` : ""}${ts(r.blocked.created_at)}${r.blocked.expires_at ? `, until ${ts(r.blocked.expires_at)}` : ", permanently"}: ${escapeHtml(r.blocked.reason)}</p>` : ""}
+      `)}
+      ${cardSection(`
+        <h2>What FlareID saw <span class="muted" style="font-size:14px; font-weight:400;">last 30 days</span></h2>
+        <table>
+          ${row("Failures", `<a href="/admin/audit?ip=${encodeURIComponent(ip)}&outcome=failure">${a.failures}</a>`)}
+          ${row("Successes", String(a.successes))}
+          ${row("Other entries", String(a.info))}
+          ${row("First seen", a.firstSeen ? ts(a.firstSeen) : "Never")}
+          ${row("Last seen", a.lastSeen ? ts(a.lastSeen) : null)}
+          ${row("By service", a.byService.map((x) => `<code>${escapeHtml(x.service)}</code> <span class="muted">${x.failures} failed, ${x.successes} succeeded</span>`).join("<br />"))}
+          ${row("Accounts tried (failed)", a.accountsTried.map((x) => `${escapeHtml(x.target)} <span class="muted">${x.n}</span>`).join(", "))}
+          ${row("Signed in from here", a.signedIn.map((u) => escapeHtml(u)).join(", "))}
+        </table>
+      `)}
+      ${cardSection(`
+        <h2>Reverse DNS</h2>
+        ${"error" in r.reverseDns ? err(r.reverseDns) : r.reverseDns.names.length ? `<p style="margin:0;">${r.reverseDns.names.map((n) => `<code>${escapeHtml(n)}</code>`).join(", ")} ${r.reverseDns.confirmed ? '<span class="badge badge-active" title="The name resolves back to this address">Forward-confirmed</span>' : '<span class="badge badge-neutral" title="The name does not resolve back to this address, so it may not be genuine">Not confirmed</span>'}</p>` : '<p class="muted" style="margin:0;">No PTR record.</p>'}
+      `)}
+      ${cardSection(`
+        <h2>Whois</h2>
+        ${"error" in r.whois ? err(r.whois) : `<table>
+          ${row("Network", escapeHtml([r.whois.name, r.whois.handle].filter(Boolean).join(" / ")))}
+          ${row("Range", r.whois.range ? escapeHtml(r.whois.range) : null)}
+          ${row("Owner", r.whois.owner ? escapeHtml(r.whois.owner) : null)}
+          ${row("Country", r.whois.country ? escapeHtml(r.whois.country) : null)}
+          ${row("Abuse contact", r.whois.abuse ? `<a href="mailto:${escapeHtml(r.whois.abuse)}">${escapeHtml(r.whois.abuse)}</a>` : null)}
+          ${row("Registered", r.whois.registered)}
+          ${row("Last changed", r.whois.updated)}
+          ${row("Remarks", r.whois.remarks ? `<span class="muted">${escapeHtml(r.whois.remarks)}</span>` : null)}
+          ${row("Source", r.whois.source ? escapeHtml(r.whois.source) : null)}
+        </table>`}
+      `)}
+      ${cardSection(`
+        <h2>Cloudflare</h2>
+        ${!r.cloudflare ? '<p class="muted" style="margin:0;">Connect Cloudflare One to see Cloudflare\'s view of this IP (its network, and whether threat intelligence lists it).</p>' : "error" in r.cloudflare ? err(r.cloudflare) : `<table>
+          ${row("Network", escapeHtml([r.cloudflare.asn, r.cloudflare.network].filter(Boolean).join(" ")))}
+          ${row("Type", r.cloudflare.type ? escapeHtml(r.cloudflare.type) : null)}
+          ${row("Country", r.cloudflare.country ? escapeHtml(r.cloudflare.country) : null)}
+          ${row("Threat intelligence", r.cloudflare.risks.length ? r.cloudflare.risks.map((x) => `<span class="badge badge-disabled">${escapeHtml(x)}</span>`).join(" ") : '<span class="muted">Not listed</span>')}
+        </table>`}
+      `)}
+      `,
+      [{ label: "Admin", href: "/admin" }, { label: "Log", href: "/admin/audit" }, { label: ip }]
+    )
+  );
+});
+
 function scenarioFromForm(body: Record<string, string | File | (string | File)[]>): ScenarioStep[] {
   const steps: ScenarioStep[] = [];
   for (let i = 0; i < 6; i++) {
@@ -8159,6 +8412,10 @@ admin.get("/admin/log", (c) => c.redirect(`/admin/audit${new URL(c.req.url).sear
 
 // LOG_ACTORS and LOG_CATEGORIES live in services/monitoring.ts, shared with GET /api/v1/audit.
 
+function outcomeBadge(outcome: string): string {
+  return outcome === "failure" ? '<span class="badge badge-disabled">Failure</span>' : outcome === "success" ? '<span class="badge badge-active">Success</span>' : '<span class="badge badge-neutral">Info</span>';
+}
+
 function logSelect(name: string, current: string, allLabel: string, options: Record<string, { label: string }>): string {
   return `<select name="${name}" data-autosubmit style="margin-bottom:0; width:auto;">
     <option value="">${escapeHtml(allLabel)}</option>
@@ -8169,14 +8426,17 @@ function logSelect(name: string, current: string, allLabel: string, options: Rec
 }
 
 admin.get("/admin/audit", async (c) => {
-  const filters = logFilters({ search: c.req.query("search"), actor: c.req.query("actor"), category: c.req.query("category"), from: c.req.query("from"), to: c.req.query("to") });
-  const { search, actor, category, from, to } = filters;
+  const filters = logFilters(c.req.query());
+  const { search, actor, category, from, to, outcome, ip } = filters;
   const pageSize = [20, 50, 100].includes(Number(c.req.query("pageSize"))) ? Number(c.req.query("pageSize")) : 20;
   const page = Math.max(1, Number(c.req.query("page")) || 1);
-  const filtered = Boolean(search || actor || category || from || to);
+  const filtered = Boolean(search || actor || category || from || to || outcome || ip);
   const { total, entries } = await queryAuditLog(c.env, filters, pageSize, (page - 1) * pageSize);
+  // Looking at failures: where they come from, by service and by source IP.
+  const breakdown = outcome === "failure" && total ? await auditBreakdown(c.env, filters) : null;
   const totalPages = Math.max(1, Math.ceil(total / pageSize));
-  const filterParams = Object.fromEntries(Object.entries({ search, actor, category, from, to }).filter(([, v]) => v !== ""));
+  const filterParams = Object.fromEntries(Object.entries({ search, actor, category, from, to, outcome, ip }).filter(([, v]) => v !== ""));
+  const withFilter = (extra: Record<string, string>) => `/admin/audit?${new URLSearchParams(Object.entries({ ...filterParams, ...extra }).filter(([, v]) => v !== "")).toString()}`;
   const exportUrl = `/admin/audit/export${Object.keys(filterParams).length ? `?${new URLSearchParams(filterParams)}` : ""}`;
   const verifyParam = c.req.query("verify");
   let verifyBanner = "";
@@ -8203,6 +8463,8 @@ admin.get("/admin/audit", async (c) => {
           <input type="text" name="search" placeholder="Search actor, action, target, IP" value="${escapeHtml(search)}" style="margin-bottom:0;" />
           ${logSelect("actor", actor, "Anyone", LOG_ACTORS)}
           ${logSelect("category", category, "All actions", LOG_CATEGORIES)}
+          ${logSelect("outcome", outcome, "Any outcome", Object.fromEntries(Object.entries(LOG_OUTCOMES).map(([k, label]) => [k, { label }])))}
+          ${ip ? `<input type="hidden" name="ip" value="${escapeHtml(ip)}" /><span class="badge badge-neutral">IP ${escapeHtml(ip)} <a href="${withFilter({ ip: "", page: "1" })}" aria-label="Remove the IP filter">&times;</a></span>` : ""}
           <label class="log-date">From <input type="date" name="from" value="${from}" data-autosubmit style="margin-bottom:0;" /></label>
           <label class="log-date">To <input type="date" name="to" value="${to}" data-autosubmit style="margin-bottom:0;" /></label>
           <input type="hidden" name="page" value="1" />
@@ -8213,10 +8475,20 @@ admin.get("/admin/audit", async (c) => {
           <a href="/admin/audit?verify=1" class="muted">Verify integrity</a>
         </form>
       `)}
+      ${
+        breakdown
+          ? cardSection(`
+        <div class="field-row" style="align-items:flex-start;">
+          <div><h3 style="margin-top:0;">Failures by service</h3>${breakdown.services.map((r) => `<div><a href="${withFilter({ search: `${r.service}.`, page: "1" })}"><code>${escapeHtml(r.service)}</code></a> <span class="muted">${r.n}</span></div>`).join("")}</div>
+          <div><h3 style="margin-top:0;">Top source IPs</h3>${breakdown.ips.length ? breakdown.ips.map((r) => `<div><a href="/admin/ip/${encodeURIComponent(r.ip)}">${escapeHtml(r.ip)}</a> <span class="muted">${r.n}</span> <a class="muted" href="${withFilter({ ip: r.ip, page: "1" })}" style="font-size:12px;">filter</a></div>`).join("") : '<span class="muted">No IPs recorded.</span>'}</div>
+        </div>
+      `)
+          : ""
+      }
       ${cardSection(`
         <p class="muted" style="margin-top:0;">${total} ${total === 1 ? "entry" : "entries"}${filtered ? " match" : ""}. Click a row to see its IP and details. Dates are UTC.</p>
         <table>
-          <thead><tr><th>Time</th><th>Actor</th><th>Action</th><th>Target</th></tr></thead>
+          <thead><tr><th>Time</th><th>Actor</th><th>Action</th><th>Outcome</th><th>Target</th></tr></thead>
           <tbody>
             ${entries
               .map((e) => {
@@ -8233,6 +8505,7 @@ admin.get("/admin/audit", async (c) => {
                     time: e.at,
                     actor: e.actor_upn ?? "system",
                     action: e.action,
+                    outcome: e.outcome,
                     target: e.target ?? null,
                     ip: e.ip ?? null,
                     user_agent: e.user_agent ?? null,
@@ -8246,13 +8519,17 @@ admin.get("/admin/audit", async (c) => {
                   <td class="muted">${ts(e.at)}</td>
                   <td>${escapeHtml(e.actor_upn ?? "system")}</td>
                   <td><code>${escapeHtml(e.action)}</code></td>
+                  <td>${outcomeBadge(e.outcome)}</td>
                   <td>${escapeHtml(e.target ?? "")}</td>
                 </tr>
                 <tr class="audit-detail">
-                  <td colspan="4">
+                  <td colspan="5">
                     <div class="audit-detail-content">
                       <div class="row between" style="margin:0;">
-                        <div><span class="muted">IP:</span> ${escapeHtml(e.ip ?? "unknown")}</div>
+                        <div><span class="muted">IP:</span> ${(() => {
+                          const bare = bareIp(e.ip);
+                          return bare ? `<a href="/admin/ip/${encodeURIComponent(bare)}" title="Investigate this IP">${escapeHtml(e.ip!)}</a> <a class="muted" href="${withFilter({ ip: bare, page: "1" })}" style="font-size:12px; margin-left:6px;">All entries from this IP</a>` : escapeHtml(e.ip ?? "unknown");
+                        })()}</div>
                         ${copyButton(fullEntryJson, "Copy JSON")}
                       </div>
                       <div><span class="muted">User-Agent:</span> ${escapeHtml(e.user_agent ?? "unknown")}</div>
@@ -8264,7 +8541,7 @@ admin.get("/admin/audit", async (c) => {
               .join("")}
           </tbody>
         </table>
-        ${paginationControls("/admin/audit", page, totalPages, Object.fromEntries(Object.entries({ search, actor, category, from, to, pageSize }).filter(([, v]) => v !== "")))}
+        ${paginationControls("/admin/audit", page, totalPages, Object.fromEntries(Object.entries({ search, actor, category, from, to, outcome, ip, pageSize }).filter(([, v]) => v !== "")))}
       `)}
       `,
       [{ label: "Admin", href: "/admin" }, { label: "Log" }]
@@ -8275,7 +8552,7 @@ admin.get("/admin/audit", async (c) => {
 // The filter-bar Export link: the same view as an NDJSON download (the API
 // answers CSV too, at GET /api/v1/audit/export?format=csv).
 admin.get("/admin/audit/export", async (c) => {
-  const filters = logFilters({ search: c.req.query("search"), actor: c.req.query("actor"), category: c.req.query("category"), from: c.req.query("from"), to: c.req.query("to") });
+  const filters = logFilters(c.req.query());
   const { entries } = await queryAuditLog(c.env, filters, 100_000, 0);
   const day = new Date().toISOString().slice(0, 10);
   const ndjson = entries.map(({ actor_user_id: _id, ...e }) => JSON.stringify(e)).join("\n");

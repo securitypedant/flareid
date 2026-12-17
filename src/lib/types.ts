@@ -58,6 +58,8 @@ export interface AuditLogRow {
   ip: string | null;
   user_agent: string | null;
   chain_hash: string | null;
+  /** failure | success | info (lib/audit.ts auditOutcome). */
+  outcome: string;
 }
 
 export interface GroupRow {

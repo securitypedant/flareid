@@ -4,7 +4,7 @@ Generated from the route definitions by `npm run docs:api`; do not edit by hand.
 The same document is served by every deployment at `GET /api/v1/openapi.json` (no token needed), and is in [openapi.json](openapi.json).
 See [api.md](api.md) for authentication, permissions and worked examples.
 
-API version 4.26.0.
+API version 4.27.0.
 
 ## Contents
 
@@ -31,6 +31,7 @@ API version 4.26.0.
 - [API keys](#api-keys) - Bearer tokens for this API.
 - [Branding](#branding) - The default brand and per-domain brands: app name, logo, sign-in page colours, custom CSS, email accent; email templates.
 - [Security](#security) - Password, session, rate-limit and audit settings; authentication policies and factors.
+- [Threats](#threats) - Suspect source IPs found in the audit log, blocking them (pushed to Cloudflare as a WAF custom rule or IP Access Rules, and refused by the LDAP listener), and investigating an IP: reverse DNS, whois, Cloudflare's view and FlareID's own activity from it.
 - [Risk](#risk) - The user risk engine: signals with points that decay, levels (Low, Medium, High) that decide what a person may do and feed the User Risk groups and Cloudflare lists, and each person's risk and history.
 - [Roles](#roles) - Admin roles: permission sets granted to groups.
 - [Signing keys](#signing-keys) - Token signing keys (public parts only).
@@ -5247,6 +5248,205 @@ Response `200`:
 
 Errors: `400`, `401`, `403`, `404`, `409` (`{ "error", "message" }`).
 
+## Threats
+
+Suspect source IPs found in the audit log, blocking them (pushed to Cloudflare as a WAF custom rule or IP Access Rules, and refused by the LDAP listener), and investigating an IP: reverse DNS, whois, Cloudflare's view and FlareID's own activity from it.
+
+| Method | Path | Permission | Summary |
+|---|---|---|---|
+| `GET` | `/api/v1/security/threats` | `security:read` | Read the threat settings |
+| `PUT` | `/api/v1/security/threats` | `security:write` | Change the threat settings |
+| `GET` | `/api/v1/security/threats/suspects` | `security:read` | List suspect IPs |
+| `GET` | `/api/v1/security/blocked-ips` | `security:read` | List blocked IPs |
+| `POST` | `/api/v1/security/blocked-ips` | `security:write` | Block an IP or range |
+| `DELETE` | `/api/v1/security/blocked-ips/{ip}` | `security:write` | Unblock an IP or range |
+| `POST` | `/api/v1/security/threats/sync` | `security:write` | Push blocks to Cloudflare now |
+| `POST` | `/api/v1/security/threats/spectrum/{app_id}/ip-firewall` | `security:write` | Turn on IP Access Rules for a Spectrum app |
+| `GET` | `/api/v1/security/ips/{ip}` | `audit:read` | Investigate an IP |
+
+### `GET /api/v1/security/threats`
+
+Read the threat settings.
+
+The settings, the rule catalogue, and the outcome of the last push to Cloudflare.
+
+Permission: `security:read`
+
+Response `200`:
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `settings` | ThreatSettings | yes | enforcement (`challenge`: a WAF custom rule gives blocked IPs a Managed Challenge on FlareID's hostname; `block`: IP Access Rules block them on the zone), rules {ldap_scan\|password_spray\|failure_burst\|api_key_guessing: {enabled, autoBlock, count, windowMinutes}}, autoBlockHours and defaultBlockHours (0 = permanent), allowlist (IPs and CIDRs never blocked). Omitted fields keep their current value. |
+| `rules` | object[] | yes |  |
+| `enforcement_status` | object \| null { at, ok, message, zone, host } | yes |  |
+
+Errors: `400`, `401`, `403` (`{ "error", "message" }`).
+
+### `PUT /api/v1/security/threats`
+
+Change the threat settings.
+
+Merged over the current settings. Changing `enforcement` re-pushes the blocks to Cloudflare in the new form and removes the old one.
+
+Permission: `security:write`
+
+Request body:
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `settings` | ThreatSettings | yes | enforcement (`challenge`: a WAF custom rule gives blocked IPs a Managed Challenge on FlareID's hostname; `block`: IP Access Rules block them on the zone), rules {ldap_scan\|password_spray\|failure_burst\|api_key_guessing: {enabled, autoBlock, count, windowMinutes}}, autoBlockHours and defaultBlockHours (0 = permanent), allowlist (IPs and CIDRs never blocked). Omitted fields keep their current value. |
+
+Response `200`:
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `ok` | true | yes |  |
+| `settings` | ThreatSettings | yes | enforcement (`challenge`: a WAF custom rule gives blocked IPs a Managed Challenge on FlareID's hostname; `block`: IP Access Rules block them on the zone), rules {ldap_scan\|password_spray\|failure_burst\|api_key_guessing: {enabled, autoBlock, count, windowMinutes}}, autoBlockHours and defaultBlockHours (0 = permanent), allowlist (IPs and CIDRs never blocked). Omitted fields keep their current value. |
+
+Errors: `400`, `401`, `403` (`{ "error", "message" }`).
+
+### `GET /api/v1/security/threats/suspects`
+
+List suspect IPs.
+
+Source IPs matching an enabled rule, from the audit log: which rules and why, failures, accounts tried, services, first and last seen, successes from the same IP (a shared address when above 0), and whether it's blocked or allowlisted.
+
+Permission: `security:read`
+
+Response `200`:
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `suspects` | object[] | yes |  |
+
+Errors: `400`, `401`, `403` (`{ "error", "message" }`).
+
+### `GET /api/v1/security/blocked-ips`
+
+List blocked IPs.
+
+Active blocks, newest first. `expires_at` null is permanent; `source` is `manual` or `auto:<rule>`.
+
+Permission: `security:read`
+
+Response `200`:
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `blocked` | BlockedIp[] | yes |  |
+
+Errors: `400`, `401`, `403` (`{ "error", "message" }`).
+
+### `POST /api/v1/security/blocked-ips`
+
+Block an IP or range.
+
+An IPv4 address or CIDR (/8 or narrower), or an IPv6 address (blocks its /64) or CIDR (/32 or narrower). `hours` 0 or omitted is permanent. Refused for an allowlisted address or the caller's own. Pushed to Cloudflare straight after.
+
+Permission: `security:write`
+
+Request body:
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `ip` | string | yes |  |
+| `reason` | string | no |  |
+| `hours` | number | no |  |
+
+Response `200`:
+
+`BlockedIp`:
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `ip` | string | yes |  |
+| `reason` | string | yes |  |
+| `source` | string | yes |  |
+| `created_by` | string \| null | yes |  |
+| `created_at` | string | yes |  |
+| `expires_at` | string \| null | yes |  |
+| `cf_rule_id` | string \| null | yes |  |
+
+Errors: `400`, `401`, `403` (`{ "error", "message" }`).
+
+### `DELETE /api/v1/security/blocked-ips/{ip}`
+
+Unblock an IP or range.
+
+The IP or CIDR as listed (URL-encode the slash: `203.0.113.0%2F24`).
+
+Permission: `security:write`
+
+| Parameter | In | Required | Description |
+|---|---|---|---|
+| `ip` | path | yes | ip |
+
+Response `200`:
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `ok` | true | yes |  |
+
+Errors: `400`, `401`, `403`, `404` (`{ "error", "message" }`).
+
+### `POST /api/v1/security/threats/sync`
+
+Push blocks to Cloudflare now.
+
+Makes Cloudflare match the blocks (WAF custom rule or IP Access Rules) and reports the outcome. Also runs after every change.
+
+Permission: `security:write`
+
+Response `200`:
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `at` | string | yes |  |
+| `ok` | boolean | yes |  |
+| `message` | string | yes |  |
+| `zone` | string | no |  |
+| `host` | string | no |  |
+
+Errors: `400`, `401`, `403` (`{ "error", "message" }`).
+
+### `POST /api/v1/security/threats/spectrum/{app_id}/ip-firewall`
+
+Turn on IP Access Rules for a Spectrum app.
+
+Block mode relies on it for LDAP: Spectrum ignores IP Access Rules until the app has `ip_firewall` on.
+
+Permission: `security:write`
+
+| Parameter | In | Required | Description |
+|---|---|---|---|
+| `app_id` | path | yes | app_id |
+
+Response `200`:
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `ok` | true | yes |  |
+
+Errors: `400`, `401`, `403` (`{ "error", "message" }`).
+
+### `GET /api/v1/security/ips/{ip}`
+
+Investigate an IP.
+
+Reverse DNS (forward-confirmed or not), whois through RDAP (network, range, owner, abuse contact), Cloudflare's view when connected (ASN, network type, threat intelligence), what FlareID saw from it in the last 30 days, and whether it's blocked or allowlisted. External lookups are cached for a day; a failed one comes back as `{error}`.
+
+Permission: `audit:read`
+
+| Parameter | In | Required | Description |
+|---|---|---|---|
+| `ip` | path | yes | ip |
+
+Response `200`:
+
+`map of any`
+
+Errors: `400`, `401`, `403` (`{ "error", "message" }`).
+
 ## Risk
 
 The user risk engine: signals with points that decay, levels (Low, Medium, High) that decide what a person may do and feed the User Risk groups and Cloudflare lists, and each person's risk and history.
@@ -5745,7 +5945,7 @@ Errors: `400`, `401`, `403` (`{ "error", "message" }`).
 
 Read the audit log.
 
-Newest first, with the console's filters. actor: people, api, system; category: login, user, group, directory, api, api_key, oidc, oauth, saml, scim, ldap, settings, domain, schema, idp; from/to are whole UTC days (YYYY-MM-DD, inclusive).
+Newest first, with the console's filters. outcome: failure, success or info; ip: one address. actor: people, api, system; category: login, user, group, directory, api, api_key, oidc, oauth, saml, scim, ldap, settings, domain, schema, idp, threat; from/to are whole UTC days (YYYY-MM-DD, inclusive).
 
 Permission: `audit:read`
 
@@ -5756,6 +5956,8 @@ Permission: `audit:read`
 | `category` | query | no | string |
 | `from` | query | no | string |
 | `to` | query | no | string |
+| `outcome` | query | no | "failure" \\| "success" \\| "info" |
+| `ip` | query | no | One IP address; matches LDAP rows that also stored the client's port. |
 | `limit` | query | no | Default 100, at most 500. |
 | `offset` | query | no | string |
 
@@ -5810,6 +6012,8 @@ Permission: `audit:read`
 | `category` | query | no | string |
 | `from` | query | no | string |
 | `to` | query | no | string |
+| `outcome` | query | no | "failure" \\| "success" \\| "info" |
+| `ip` | query | no | string |
 
 Response `200`:
 

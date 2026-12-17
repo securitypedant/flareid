@@ -1,5 +1,6 @@
 import type { Env } from "../env.js";
 import { handleLdapConnection as serveConnection } from "./connection.js";
+import { bareIp, isIpBlocked, noteRefusedConnection } from "../lib/threats.js";
 
 /**
  * Inbound TCP entry point for the LDAP interface (LDAP.md). Spectrum
@@ -8,8 +9,16 @@ import { handleLdapConnection as serveConnection } from "./connection.js";
  */
 export async function handleLdapConnection(socket: Socket, env: Env, ctx: ExecutionContext): Promise<void> {
   const info = await socket.opened.catch(() => null);
-  const remote = info?.remoteAddress ?? "unknown";
+  // Spectrum reports host:port. The port is dropped: per-IP rate limits and
+  // the audit log need the address, and the port changes every connection.
+  const remote = bareIp(info?.remoteAddress) ?? "unknown";
   console.log(JSON.stringify({ msg: "ldap:connect", remote, local: info?.localAddress ?? null }));
+  // Blocked under Security > Threats: refused before a byte is read.
+  if (remote !== "unknown" && (await isIpBlocked(env, remote).catch(() => false))) {
+    noteRefusedConnection(env);
+    socket.close();
+    return;
+  }
   try {
     await serveConnection(socket.readable, socket.writable, {
       env,

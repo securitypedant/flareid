@@ -371,6 +371,8 @@ const STYLES = `
     cursor: pointer; font-weight: 550; font-family: inherit; transition: background 0.12s, border-color 0.12s;
   }
   button:disabled { opacity: 0.5; cursor: not-allowed; }
+  /* A button inside a table row. */
+  button.small { padding: 4px 10px; font-size: 0.8rem; }
   .primary { background: var(--fi-accent); color: #fff; }
   /* A text input with its submit button beside it: flush on one 38px line, stacked on narrow screens. */
   .inline-action { display: flex; gap: 8px; align-items: center; }

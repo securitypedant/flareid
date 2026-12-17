@@ -177,5 +177,6 @@ export const AuditEntrySchema = z
     details: z.unknown().nullable(),
     ip: z.string().nullable(),
     user_agent: z.string().nullable(),
+    outcome: z.enum(["failure", "success", "info"]).openapi({ description: "Whether the action was a failure (a refused sign-in, bind, key or token; an errored send or sync), a success (an attempt that worked) or information." }),
   })
   .openapi("AuditEntry");

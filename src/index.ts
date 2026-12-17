@@ -223,6 +223,15 @@ export default {
         (err) => console.error(JSON.stringify({ event: "signing_key_purge_failed", error: String(err) }))
       )
     );
+    // Threats: lift lapsed IP blocks, auto-block per the rules that ask for it.
+    ctx.waitUntil(
+      import("./lib/threats.js")
+        .then((m) => m.runThreatSweep(env))
+        .then(
+          (r) => (r.expired > 0 || r.autoBlocked > 0) && console.log(JSON.stringify({ event: "threat_sweep", ...r })),
+          (err) => console.error(JSON.stringify({ event: "threat_sweep_failed", error: String(err) }))
+        )
+    );
     // Re-read SP metadata registered from a URL (daily per SP).
     ctx.waitUntil(refreshSpMetadata(env).catch((err) => console.error(JSON.stringify({ event: "saml_metadata_refresh_error", error: String(err) }))));
     // Carry on a full SCIM sync that did not fit in one invocation.

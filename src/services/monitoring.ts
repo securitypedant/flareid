@@ -36,7 +36,10 @@ export const LOG_CATEGORIES: Record<string, { label: string; like: string }> = {
   domain: { label: "Domains", like: "domain.%" },
   schema: { label: "Schemas", like: "schema.%" },
   idp: { label: "Setup & recovery", like: "idp.%" },
+  threat: { label: "Threats", like: "threat.%" },
 };
+
+export const LOG_OUTCOMES: Record<string, string> = { failure: "Failures", success: "Successes", info: "Info" };
 
 export interface LogFilters {
   search: string;
@@ -47,10 +50,14 @@ export interface LogFilters {
   /** YYYY-MM-DD (UTC, inclusive), or "". */
   from: string;
   to: string;
+  /** A LOG_OUTCOMES key, or "". */
+  outcome: string;
+  /** One IP address (any stored port variant matches), or "". */
+  ip: string;
 }
 
 /** Cleans raw filter values: unknown actors/categories and malformed dates are dropped rather than refused. */
-export function logFilters(raw: { search?: string; actor?: string; category?: string; from?: string; to?: string }): LogFilters {
+export function logFilters(raw: { search?: string; actor?: string; category?: string; from?: string; to?: string; outcome?: string; ip?: string }): LogFilters {
   const isDate = (v: string | undefined) => (v && /^\d{4}-\d{2}-\d{2}$/.test(v) ? v : "");
   return {
     search: raw.search ?? "",
@@ -60,10 +67,12 @@ export function logFilters(raw: { search?: string; actor?: string; category?: st
     category: Object.hasOwn(LOG_CATEGORIES, raw.category ?? "") ? raw.category! : "",
     from: isDate(raw.from),
     to: isDate(raw.to),
+    outcome: Object.hasOwn(LOG_OUTCOMES, raw.outcome ?? "") ? raw.outcome! : "",
+    ip: raw.ip && /^[0-9a-fA-F:.]{2,45}$/.test(raw.ip) ? raw.ip : "",
   };
 }
 
-export async function queryAuditLog(env: Env, f: LogFilters, limit: number, offset: number): Promise<{ total: number; entries: AuditLogRow[] }> {
+function auditWhere(f: LogFilters): { whereClause: string; params: (string | number)[] } {
   const conditions: string[] = [];
   const params: (string | number)[] = [];
   if (f.search) {
@@ -76,6 +85,15 @@ export async function queryAuditLog(env: Env, f: LogFilters, limit: number, offs
     conditions.push("action LIKE ?");
     params.push(LOG_CATEGORIES[f.category]!.like);
   }
+  if (f.outcome) {
+    conditions.push("outcome = ?");
+    params.push(f.outcome);
+  }
+  if (f.ip) {
+    // LDAP rows written before 4.27 carry the client's port too (ip:port, [v6]:port).
+    conditions.push("(ip = ? OR ip LIKE ? OR ip LIKE ?)");
+    params.push(f.ip, `${f.ip}:%`, `[${f.ip}]:%`);
+  }
   // Dates are whole UTC days, inclusive at both ends.
   if (f.from) {
     conditions.push("at >= ?");
@@ -85,12 +103,30 @@ export async function queryAuditLog(env: Env, f: LogFilters, limit: number, offs
     conditions.push("at < ?");
     params.push(new Date(Date.parse(`${f.to}T00:00:00.000Z`) + 86_400_000).toISOString());
   }
-  const whereClause = conditions.length ? `WHERE ${conditions.join(" AND ")}` : "";
+  return { whereClause: conditions.length ? `WHERE ${conditions.join(" AND ")}` : "", params };
+}
+
+export async function queryAuditLog(env: Env, f: LogFilters, limit: number, offset: number): Promise<{ total: number; entries: AuditLogRow[] }> {
+  const { whereClause, params } = auditWhere(f);
   const [count, rows] = await env.DB.batch([
     env.DB.prepare(`SELECT COUNT(*) as n FROM audit_log ${whereClause}`).bind(...params),
     env.DB.prepare(`SELECT * FROM audit_log ${whereClause} ORDER BY at DESC LIMIT ? OFFSET ?`).bind(...params, limit, offset),
   ]);
   return { total: Number((count!.results[0] as { n: number } | undefined)?.n ?? 0), entries: rows!.results as AuditLogRow[] };
+}
+
+/** SQL for an audit row's IP without the port LDAP rows used to carry (1.2.3.4:5678, [2001:db8::1]:5678). */
+export const BARE_IP_SQL = "CASE WHEN ip LIKE '[%]:%' THEN substr(ip, 2, instr(ip, ']') - 2) WHEN ip LIKE '%.%:%' THEN substr(ip, 1, instr(ip, ':') - 1) ELSE ip END";
+
+/** For a filtered view (typically failures): counts by service (the action's prefix) and the busiest source IPs. */
+export async function auditBreakdown(env: Env, f: LogFilters): Promise<{ services: { service: string; n: number }[]; ips: { ip: string; n: number }[] }> {
+  const { whereClause, params } = auditWhere(f);
+  const and = whereClause ? `${whereClause} AND` : "WHERE";
+  const [services, ips] = await env.DB.batch([
+    env.DB.prepare(`SELECT CASE WHEN instr(action, '.') > 0 THEN substr(action, 1, instr(action, '.') - 1) ELSE action END AS service, COUNT(*) AS n FROM audit_log ${whereClause} GROUP BY service ORDER BY n DESC LIMIT 8`).bind(...params),
+    env.DB.prepare(`SELECT ${BARE_IP_SQL} AS bare, COUNT(*) AS n FROM audit_log ${and} ip IS NOT NULL AND ip != '' AND ip != 'unknown' GROUP BY bare ORDER BY n DESC LIMIT 8`).bind(...params),
+  ]);
+  return { services: services!.results as { service: string; n: number }[], ips: (ips!.results as { bare: string; n: number }[]).map((r) => ({ ip: r.bare, n: r.n })) };
 }
 
 // ---------------------------------------------------------------------------

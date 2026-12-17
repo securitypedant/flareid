@@ -47,6 +47,13 @@ export const CF_OAUTH_SCOPES = [
   "access-audit-log.read",
   "account-analytics.read",
   "teams-pii.read",
+  // Threats: find FlareID's zone, keep its WAF custom rule (challenge mode)
+  // or IP Access Rules (block mode), and switch on IP Access Rules for the
+  // LDAP Spectrum app.
+  "zone.read",
+  "zone-waf.write",
+  "firewall-services.write",
+  "zone-settings.write",
   "offline_access",
 ];
 
