@@ -38,6 +38,9 @@ export async function reportItem(env: Env, userId: number, kind: ReportKind, ite
   await env.DB.prepare("INSERT INTO account_reports (user_id, kind, ip, user_agent, item_created_at, created_at) VALUES (?, ?, ?, ?, ?, ?)")
     .bind(userId, kind, item.ip ?? null, item.user_agent ?? null, item.created_at ?? null, new Date().toISOString())
     .run();
+  // A risk signal (sticky, at least High by default) until the report is resolved.
+  const { recordSignal } = await import("./risk.js");
+  await recordSignal(env, userId, "account_report", { ip: item.ip ?? null, detail: `Reported a ${kind === "session" ? "session" : "remembered device"} they don't recognise` });
   return true;
 }
 
@@ -69,7 +72,15 @@ export async function resolveReport(env: Env, id: number, byUserId: number | nul
   const r = await env.DB.prepare("UPDATE account_reports SET status = 'resolved', resolved_at = ?, resolved_by = ? WHERE id = ? AND status = 'open'")
     .bind(new Date().toISOString(), byUserId, id)
     .run();
-  return Number(r.meta.changes ?? 0) > 0;
+  const changed = Number(r.meta.changes ?? 0) > 0;
+  // The last open report resolved: its risk signal goes with it.
+  const report = changed ? await getReport(env, id) : null;
+  if (report && !(await env.DB.prepare("SELECT 1 FROM account_reports WHERE user_id = ? AND status = 'open'").bind(report.user_id).first())) {
+    await env.DB.prepare("UPDATE risk_events SET resolved_at = ?, resolved_by = 'report resolved' WHERE user_id = ? AND signal = 'account_report' AND resolved_at IS NULL").bind(new Date().toISOString(), report.user_id).run();
+    const { applyRisk } = await import("./risk.js");
+    await applyRisk(env, report.user_id, { cause: "report resolved" });
+  }
+  return changed;
 }
 
 /** "a session from 203.0.113.9 (Chrome on macOS)" */

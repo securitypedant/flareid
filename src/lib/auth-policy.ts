@@ -174,7 +174,10 @@ export async function policyForUser(env: Env, userId: number): Promise<AuthPolic
  * an instance may relax it (see lib/admin-mfa.ts).
  */
 export async function mfaRequiredFor(env: Env, userId: number): Promise<boolean> {
-  return (await policyForUser(env, userId))?.requirement === "mfa";
+  if ((await policyForUser(env, userId))?.requirement === "mfa") return true;
+  // A risk level can ask for a second factor every time (lib/risk.ts levels policy).
+  const { riskPolicyFor } = await import("./risk.js");
+  return (await riskPolicyFor(env, userId)).policy?.signIn === "mfa";
 }
 
 /** Holds any admin role (beyond the self-service default). */

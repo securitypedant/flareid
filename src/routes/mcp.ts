@@ -1,3 +1,4 @@
+import { riskPolicyFor } from "../lib/risk.js";
 import { Hono } from "hono";
 import type { Env } from "../env.js";
 import { api } from "../api/openapi.js";
@@ -73,9 +74,14 @@ async function actorFor(env: Env, request: Request): Promise<ApiActor | Response
   if (row.status !== "active") return unauthorized(env, "The account is not active.");
   const access = await accessFor(env, row.user_id);
   if (!grants(access.perms, "signin")) return unauthorized(env, "This account is not allowed to sign in.", 403);
+  // The risk engine's levels policy: personal tokens can be off at a level, and
+  // admin tools follow the console setting - an assistant cannot "confirm it's
+  // you", so anything short of "allow" leaves only the person's own tools.
+  const { policy: risk } = await riskPolicyFor(env, row.user_id);
+  if (risk && !risk.personalTokens) return unauthorized(env, "Your account's current risk level does not allow assistants or personal tokens.", 403);
   // Everyone gets their own account ("self" - the /api/v1/me tools);
   // administrators also get whatever their role allows.
-  const scopes = [...(access.isAdmin ? [...access.perms] : []), "self"] as ApiActor["scopes"];
+  const scopes = [...(access.isAdmin && (!risk || risk.console === "allow") ? [...access.perms] : []), "self"] as ApiActor["scopes"];
   return { kind: "mcp", label: `${row.upn} via MCP (${row.client_name ?? row.client_id})`, scopes, userId: row.user_id };
 }
 

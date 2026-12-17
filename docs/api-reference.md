@@ -4,7 +4,7 @@ Generated from the route definitions by `npm run docs:api`; do not edit by hand.
 The same document is served by every deployment at `GET /api/v1/openapi.json` (no token needed), and is in [openapi.json](openapi.json).
 See [api.md](api.md) for authentication, permissions and worked examples.
 
-API version 4.24.1.
+API version 4.25.0.
 
 ## Contents
 
@@ -22,7 +22,7 @@ API version 4.24.1.
 - [LDAP](#ldap) - The read-only LDAP interface: app registrations and directory settings.
 - [Mappings](#mappings) - Attribute flows: inbound and outbound mapping rules evaluated by the expression engine, and the collision policy.
 - [Federation](#federation) - Inbound federation: upstream identity providers people sign in through (FlareID as the relying party).
-- [Cloudflare One](#cloudflare-one) - The Cloudflare One (Zero Trust) connection, gateway-list sync and the risk watchlist.
+- [Cloudflare One](#cloudflare-one) - The Cloudflare One (Zero Trust) connection, gateway-list sync, the Access sign-in setup and the High risk list.
 - [Signals](#signals) - Shared Signals Framework: outbound CAEP/RISC streams and trusted inbound transmitters.
 - [Email](#email) - Outbound email settings and templates.
 - [SMS](#sms) - Outbound SMS provider settings for phone verification.
@@ -31,6 +31,7 @@ API version 4.24.1.
 - [API keys](#api-keys) - Bearer tokens for this API.
 - [Branding](#branding) - The default brand and per-domain brands: app name, logo, sign-in page colours, custom CSS, email accent; email templates.
 - [Security](#security) - Password, session, rate-limit and audit settings; authentication policies and factors.
+- [Risk](#risk) - The user risk engine: signals with points that decay, levels (Low, Medium, High) that decide what a person may do and feed the User Risk groups and Cloudflare lists, and each person's risk and history.
 - [Roles](#roles) - Admin roles: permission sets granted to groups.
 - [Signing keys](#signing-keys) - Token signing keys (public parts only).
 - [Monitoring](#monitoring) - Overview statistics, performance and the audit log.
@@ -2917,7 +2918,7 @@ Errors: `400`, `401`, `403` (`{ "error", "message" }`).
 
 ## Cloudflare One
 
-The Cloudflare One (Zero Trust) connection, gateway-list sync and the risk watchlist.
+The Cloudflare One (Zero Trust) connection, gateway-list sync, the Access sign-in setup and the High risk list.
 
 | Method | Path | Permission | Summary |
 |---|---|---|---|
@@ -2966,7 +2967,7 @@ Errors: `400`, `401`, `403` (`{ "error", "message" }`).
 
 Configure the Cloudflare One connection.
 
-An empty `api_token` keeps the stored one; `lists` names the reusable-list syncs to run (watchlist, deprovisioned, managed-domains, auth-fail-ips). Clearing `account_id` disconnects and stops the Access-JWT check.
+An empty `api_token` keeps the stored one; `lists` names the reusable-list syncs to run (risk-high, risk-medium, risk-low, deprovisioned, managed-domains, auth-fail-ips). Clearing `account_id` disconnects and stops the Access-JWT check.
 
 Permission: `cfone:write`
 
@@ -2979,7 +2980,7 @@ Request body:
 | `team` | string | no |  |
 | `access_aud` | string | no |  |
 | `access_logout` | boolean | no |  |
-| `lists` | "watchlist" \| "deprovisioned" \| "managed-domains" \| "auth-fail-ips"[] | no |  |
+| `lists` | "risk-high" \| "risk-medium" \| "risk-low" \| "deprovisioned" \| "managed-domains" \| "auth-fail-ips" \| "watchlist"[] | no | List syncs to run. `watchlist` (the old single list) still works and means the three risk lists. |
 | `apps_sync_hours` | number | no | Access-app pull cadence: 1, 2, 6, 12 or 24 hours. |
 
 Response `200`:
@@ -3020,7 +3021,7 @@ Request body:
 | `team` | string | no |  |
 | `access_aud` | string | no |  |
 | `access_logout` | boolean | no |  |
-| `lists` | "watchlist" \| "deprovisioned" \| "managed-domains" \| "auth-fail-ips"[] | no |  |
+| `lists` | "risk-high" \| "risk-medium" \| "risk-low" \| "deprovisioned" \| "managed-domains" \| "auth-fail-ips" \| "watchlist"[] | no | List syncs to run. `watchlist` (the old single list) still works and means the three risk lists. |
 | `apps_sync_hours` | number | no |  |
 
 Response `200`:
@@ -5246,6 +5247,275 @@ Response `200`:
 
 Errors: `400`, `401`, `403`, `404`, `409` (`{ "error", "message" }`).
 
+## Risk
+
+The user risk engine: signals with points that decay, levels (Low, Medium, High) that decide what a person may do and feed the User Risk groups and Cloudflare lists, and each person's risk and history.
+
+| Method | Path | Permission | Summary |
+|---|---|---|---|
+| `GET` | `/api/v1/security/risk` | `security:read` | Read the risk engine's settings |
+| `PUT` | `/api/v1/security/risk` | `security:write` | Change the risk engine's settings |
+| `POST` | `/api/v1/security/risk/preview` | `security:read` | Preview risk settings |
+| `POST` | `/api/v1/security/risk/simulate` | `security:read` | Test a pattern against the risk settings |
+| `GET` | `/api/v1/security/risk/users` | `users:read` | List people at risk |
+| `GET` | `/api/v1/users/{username}/risk` | `users:read` | Read a person's risk |
+| `PUT` | `/api/v1/users/{username}/risk` | `security:write` | Set a person's risk by hand |
+| `DELETE` | `/api/v1/users/{username}/risk` | `security:write` | Remove a manual risk setting |
+| `GET` | `/api/v1/users/{username}/risk/history` | `users:read` | A person's risk history |
+| `POST` | `/api/v1/users/{username}/risk/clear` | `security:write` | Clear a person's risk |
+
+### `GET /api/v1/security/risk`
+
+Read the risk engine's settings.
+
+The settings document, plus the catalogue of signals (what each measures, its source and its parameters).
+
+Permission: `security:read`
+
+Response `200`:
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `settings` | RiskSettings | yes | The engine's settings document: halfLifeHours, thresholds {low, medium, high}, holdHigh, retentionDays, hostingAsns, cfMap, signals {key: {enabled, points, sticky, floor, ...parameters}}, levels {low\|medium\|high: {signIn, revokeSessions, requestAccess, console, personalTokens}}. Omitted fields keep their current value. |
+| `signals` | object[] | yes |  |
+
+Errors: `400`, `401`, `403` (`{ "error", "message" }`).
+
+### `PUT /api/v1/security/risk`
+
+Change the risk engine's settings.
+
+Merged over the current settings, then everyone with live risk is recalculated. Refused with 409 when the new settings would shut every Super Admin out of the console (their current level blocks sign-in or the console) unless `confirm_lockout` is true - recovery would then need the break-glass reset.
+
+Permission: `security:write`
+
+Request body:
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `settings` | RiskSettings | yes | The engine's settings document: halfLifeHours, thresholds {low, medium, high}, holdHigh, retentionDays, hostingAsns, cfMap, signals {key: {enabled, points, sticky, floor, ...parameters}}, levels {low\|medium\|high: {signIn, revokeSessions, requestAccess, console, personalTokens}}. Omitted fields keep their current value. |
+| `confirm_lockout` | boolean | no |  |
+
+Response `200`:
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `ok` | true | yes |  |
+| `settings` | RiskSettings | yes | The engine's settings document: halfLifeHours, thresholds {low, medium, high}, holdHigh, retentionDays, hostingAsns, cfMap, signals {key: {enabled, points, sticky, floor, ...parameters}}, levels {low\|medium\|high: {signIn, revokeSessions, requestAccess, console, personalTokens}}. Omitted fields keep their current value. |
+
+Errors: `400`, `401`, `403`, `409` (`{ "error", "message" }`).
+
+### `POST /api/v1/security/risk/preview`
+
+Preview risk settings.
+
+How many people each level would hold under these settings (merged over the current ones), against how many it holds now, and who would move. Nothing is saved.
+
+Permission: `security:read`
+
+Request body:
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `settings` | RiskSettings | yes | The engine's settings document: halfLifeHours, thresholds {low, medium, high}, holdHigh, retentionDays, hostingAsns, cfMap, signals {key: {enabled, points, sticky, floor, ...parameters}}, levels {low\|medium\|high: {signIn, revokeSessions, requestAccess, console, personalTokens}}. Omitted fields keep their current value. |
+
+Response `200`:
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `counts` | map of number | yes |  |
+| `current` | map of number | yes |  |
+| `changes` | object[] | yes |  |
+
+Errors: `400`, `401`, `403` (`{ "error", "message" }`).
+
+### `POST /api/v1/security/risk/simulate`
+
+Test a pattern against the risk settings.
+
+The scenario tester: a list of signals (each `hoursAgo` before now) scored under the current settings, or `settings` merged over them. Returns the score, level and reasons now, and how they fade over the next 48 hours.
+
+Permission: `security:read`
+
+Request body:
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `settings` | RiskSettings | no | The engine's settings document: halfLifeHours, thresholds {low, medium, high}, holdHigh, retentionDays, hostingAsns, cfMap, signals {key: {enabled, points, sticky, floor, ...parameters}}, levels {low\|medium\|high: {signIn, revokeSessions, requestAccess, console, personalTokens}}. Omitted fields keep their current value. |
+| `steps` | object[] | yes |  |
+
+Response `200`:
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `now` | object { score, level, reasons } | yes |  |
+| `timeline` | object[] | yes |  |
+
+Errors: `400`, `401`, `403` (`{ "error", "message" }`).
+
+### `GET /api/v1/security/risk/users`
+
+List people at risk.
+
+Everyone the engine rates Low or above, highest first, with their top reasons and any manual setting (`floor:high`, `pin:low`...).
+
+Permission: `users:read`
+
+Response `200`:
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `users` | object[] | yes |  |
+
+Errors: `400`, `401`, `403` (`{ "error", "message" }`).
+
+### `GET /api/v1/users/{username}/risk`
+
+Read a person's risk.
+
+Their level and score, the reasons behind it, whether High is being held, any manual setting and any break-glass grace period.
+
+Permission: `users:read`
+
+| Parameter | In | Required | Description |
+|---|---|---|---|
+| `username` | path | yes | The username (the UPN's local part, unique across every domain). |
+
+Response `200`:
+
+`UserRisk`:
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `level` | "none" \| "low" \| "medium" \| "high" | yes |  |
+| `score` | number | yes |  |
+| `held` | boolean | yes | High is being held: points fading away will not lower it until it is cleared or the cause is fixed. |
+| `grace_until` | string \| null | yes |  |
+| `updated_at` | string \| null | yes |  |
+| `reasons` | object[] | yes |  |
+| `manual` | object \| null { mode, level, reason, set_by, set_at, expires_at } | yes |  |
+
+Errors: `400`, `401`, `403`, `404` (`{ "error", "message" }`).
+
+### `PUT /api/v1/users/{username}/risk`
+
+Set a person's risk by hand.
+
+`floor`: at least this level, signals can still raise it. `pin`: exactly this level, the engine's result ignored (a known test account, or holding someone at High during an investigation). Optional `expires_at`. Not on your own account. Audited, and kept in the person's risk history.
+
+Permission: `security:write`
+
+| Parameter | In | Required | Description |
+|---|---|---|---|
+| `username` | path | yes | The username (the UPN's local part, unique across every domain). |
+
+Request body:
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `mode` | "floor" \| "pin" | yes |  |
+| `level` | "none" \| "low" \| "medium" \| "high" | yes |  |
+| `reason` | string | yes |  |
+| `expires_at` | string \| null | no |  |
+
+Response `200`:
+
+`UserRisk`:
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `level` | "none" \| "low" \| "medium" \| "high" | yes |  |
+| `score` | number | yes |  |
+| `held` | boolean | yes | High is being held: points fading away will not lower it until it is cleared or the cause is fixed. |
+| `grace_until` | string \| null | yes |  |
+| `updated_at` | string \| null | yes |  |
+| `reasons` | object[] | yes |  |
+| `manual` | object \| null { mode, level, reason, set_by, set_at, expires_at } | yes |  |
+
+Errors: `400`, `401`, `403`, `404` (`{ "error", "message" }`).
+
+### `DELETE /api/v1/users/{username}/risk`
+
+Remove a manual risk setting.
+
+Removes the floor or pin; the signals and any held High stay. Not on your own account.
+
+Permission: `security:write`
+
+| Parameter | In | Required | Description |
+|---|---|---|---|
+| `username` | path | yes | The username (the UPN's local part, unique across every domain). |
+
+Response `200`:
+
+`UserRisk`:
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `level` | "none" \| "low" \| "medium" \| "high" | yes |  |
+| `score` | number | yes |  |
+| `held` | boolean | yes | High is being held: points fading away will not lower it until it is cleared or the cause is fixed. |
+| `grace_until` | string \| null | yes |  |
+| `updated_at` | string \| null | yes |  |
+| `reasons` | object[] | yes |  |
+| `manual` | object \| null { mode, level, reason, set_by, set_at, expires_at } | yes |  |
+
+Errors: `400`, `401`, `403`, `404` (`{ "error", "message" }`).
+
+### `GET /api/v1/users/{username}/risk/history`
+
+A person's risk history.
+
+Newest first: every signal that fired (points, sticky, floor, when and by what it was resolved) and every change of level (what caused it and who).
+
+Permission: `users:read`
+
+| Parameter | In | Required | Description |
+|---|---|---|---|
+| `username` | path | yes | The username (the UPN's local part, unique across every domain). |
+
+Response `200`:
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `history` | map of any[] | yes |  |
+
+Errors: `400`, `401`, `403`, `404` (`{ "error", "message" }`).
+
+### `POST /api/v1/users/{username}/risk/clear`
+
+Clear a person's risk.
+
+After a review: resolves every live signal, removes any manual setting and releases a held High. Not on your own account. Audited with the reason.
+
+Permission: `security:write`
+
+| Parameter | In | Required | Description |
+|---|---|---|---|
+| `username` | path | yes | The username (the UPN's local part, unique across every domain). |
+
+Request body:
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `reason` | string | yes |  |
+
+Response `200`:
+
+`UserRisk`:
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `level` | "none" \| "low" \| "medium" \| "high" | yes |  |
+| `score` | number | yes |  |
+| `held` | boolean | yes | High is being held: points fading away will not lower it until it is cleared or the cause is fixed. |
+| `grace_until` | string \| null | yes |  |
+| `updated_at` | string \| null | yes |  |
+| `reasons` | object[] | yes |  |
+| `manual` | object \| null { mode, level, reason, set_by, set_at, expires_at } | yes |  |
+
+Errors: `400`, `401`, `403`, `404` (`{ "error", "message" }`).
+
 ## Roles
 
 Admin roles: permission sets granted to groups.
@@ -5603,7 +5873,7 @@ Break-glass administrator reset (bootstrap token only).
 
 Re-mint a Super Admin (break-glass).
 
-Only the BOOTSTRAP_TOKEN secret is accepted, before or after setup. Loudly audited.
+Only the BOOTSTRAP_TOKEN secret is accepted, before or after setup. Loudly audited. Also the recovery when the risk engine has shut every Super Admin out: the account's risk is cleared and it gets a grace period (`risk_grace_minutes`, default 60) in which no risk level blocks it.
 
 Permission: `bootstrap-token`
 
@@ -5613,6 +5883,7 @@ Request body:
 |---|---|---|---|
 | `username` | string | yes |  |
 | `password` | string | no |  |
+| `risk_grace_minutes` | integer | no |  |
 
 Response `200`:
 

@@ -44,6 +44,7 @@
       "security-posture",
       "security",
       "policies",
+      "risk",
       "mfa-automation",
       "roles",
       "signing-keys"
@@ -70,6 +71,12 @@
     "pages": [
       "api",
       "mcp"
+    ]
+  },
+  {
+    "section": "Reference",
+    "pages": [
+      "changelog"
     ]
   }
 ]

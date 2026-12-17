@@ -55,6 +55,12 @@ const CONSOLE_TO_API: Record<string, string | string[]> = {
   "POST /admin/integrations/cf-one/oauth/client": "PUT /api/v1/integrations/cloudflare-one/oauth-client",
   "POST /admin/integrations/cf-one/oauth/disconnect": "DELETE /api/v1/integrations/cloudflare-one/oauth",
   "POST /admin/integrations/cf-one/login-setup": "POST /api/v1/integrations/cloudflare-one/access-login",
+  "POST /admin/security/risk": "PUT /api/v1/security/risk",
+  "POST /admin/security/risk/preview": "POST /api/v1/security/risk/preview",
+  "POST /admin/security/risk/simulate": "POST /api/v1/security/risk/simulate",
+  "POST /admin/users/:id/risk": "PUT /api/v1/users/{username}/risk",
+  "POST /admin/users/:id/risk/remove": "DELETE /api/v1/users/{username}/risk",
+  "POST /admin/users/:id/risk/clear": "POST /api/v1/users/{username}/risk/clear",
   "POST /admin/integrations/cf-one/watch": "PUT /api/v1/users/{username}/watch",
   "POST /admin/integrations/cf-one/watch/:uid/remove": "DELETE /api/v1/users/{username}/watch",
   "POST /admin/integrations/cf-one/apps/sync": "POST /api/v1/integrations/cloudflare-one/access-apps/sync",
@@ -230,6 +236,7 @@ const ACCOUNT_CONSOLE_ONLY: Record<string, string> = {
  */
 const CONSOLE_GET_TO_API: Record<string, string[]> = {
   "GET /admin": ["GET /api/v1/stats"],
+  "GET /admin/security/risk": ["GET /api/v1/security/risk", "GET /api/v1/security/risk/users"],
   "GET /admin/access": ["GET /api/v1/access/requests"],
   "GET /admin/access/reviews/:id": ["GET /api/v1/access/campaigns/{id}"],
   "GET /admin/api-keys/:id/edit": ["GET /api/v1/api-keys"],

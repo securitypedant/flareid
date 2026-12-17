@@ -253,7 +253,9 @@ interface CfListRow {
 
 /** The lists sync maintains; which ones run is the cfone.lists setting's business. */
 export const LIST_SYNCS = [
-  { key: "watchlist", name: "FlareID risk watchlist", kind: "EMAIL" as CfListKind, description: "Users flagged on FlareID's risk watchlist - tighten inspection or block" },
+  { key: "risk-high", name: "FlareID high risk users", kind: "EMAIL" as CfListKind, description: "People FlareID's risk engine rates High - block or isolate" },
+  { key: "risk-medium", name: "FlareID medium risk users", kind: "EMAIL" as CfListKind, description: "People FlareID's risk engine rates Medium - tighten inspection" },
+  { key: "risk-low", name: "FlareID low risk users", kind: "EMAIL" as CfListKind, description: "People FlareID's risk engine rates Low - a single risk signal" },
   { key: "deprovisioned", name: "FlareID deprovisioned", kind: "EMAIL" as CfListKind, description: "Accounts FlareID has disabled - block or tighten inspection" },
   { key: "managed-domains", name: "FlareID managed domains", kind: "DOMAIN" as CfListKind, description: "Directory's managed UPN domains - trusted senders for Email Security" },
   { key: "auth-fail-ips", name: "FlareID sign-in failures", kind: "IP" as CfListKind, description: "Source IPs with repeated recent sign-in failures - short-lived, CGNAT-safe" },
@@ -263,7 +265,10 @@ export type ListSyncKey = (typeof LIST_SYNCS)[number]["key"] | `group:${number}`
 export async function enabledListSyncs(env: Env): Promise<Set<string>> {
   const raw = await getSetting(env, "cfone.lists");
   try {
-    return new Set((JSON.parse(raw ?? "[]") as unknown[]).map(String));
+    const keys = new Set((JSON.parse(raw ?? "[]") as unknown[]).map(String));
+    // The watchlist list became the risk engine's three lists.
+    if (keys.delete("watchlist")) for (const k of ["risk-high", "risk-medium", "risk-low"]) keys.add(k);
+    return keys;
   } catch {
     return new Set();
   }
@@ -271,7 +276,9 @@ export async function enabledListSyncs(env: Env): Promise<Set<string>> {
 
 export async function setEnabledListSyncs(env: Env, keys: string[]): Promise<void> {
   const valid = new Set<string>(LIST_SYNCS.map((l) => l.key));
-  await setSetting(env, "cfone.lists", JSON.stringify([...new Set(keys)].filter((k) => valid.has(k))));
+  // "watchlist" (the old single list) still works for older callers: it means the three risk lists.
+  const expanded = keys.flatMap((k) => (k === "watchlist" ? ["risk-high", "risk-medium", "risk-low"] : [k]));
+  await setSetting(env, "cfone.lists", JSON.stringify([...new Set(expanded)].filter((k) => valid.has(k))));
 }
 
 /** The remote list for a sync key, created when missing. */
@@ -311,39 +318,13 @@ async function replaceList(env: Env, config: CfOneConfig, key: string, cfListId:
 // The risk watchlist
 // ---------------------------------------------------------------------------
 
-export const WATCHLIST_GROUP_NAME = "Risk watchlist";
-export const WATCHLIST_SYSTEM = "watchlist";
-
-/** The watchlist group, created on first use; members are the user_watch rows. */
-export async function watchlistGroup(env: Env): Promise<GroupRow | null> {
-  return env.DB.prepare("SELECT * FROM groups WHERE system = ?").bind(WATCHLIST_SYSTEM).first<GroupRow>();
-}
-
-export async function ensureWatchlistGroup(env: Env): Promise<GroupRow> {
-  const existing = await watchlistGroup(env);
-  if (existing) return existing;
-  // The name is reserved at the group writers, but a squat from before the
-  // reservation (or a direct DB write) must not surface as a bare UNIQUE
-  // crash: skip the insert on conflict and then verify the row that wears
-  // the name actually is the system group.
-  await env.DB.prepare("INSERT INTO groups (name, description, system) VALUES (?, ?, ?) ON CONFLICT(name) DO NOTHING").bind(
-    WATCHLIST_GROUP_NAME,
-    "People flagged as risky - failed sign-in bursts or a manual flag. Sync it downstream to tighten their inspection.",
-    WATCHLIST_SYSTEM
-  ).run();
-  const group = await watchlistGroup(env);
-  if (!group) throw new Error(`The name "${WATCHLIST_GROUP_NAME}" is held by a group that is not the system watchlist - rename or delete it first.`);
-  return group;
-}
-
-export async function watchlistUserIds(env: Env): Promise<number[]> {
-  const { results } = await env.DB.prepare("SELECT user_id FROM user_watch WHERE expires_at IS NULL OR expires_at > ?").bind(new Date().toISOString()).all<{ user_id: number }>();
-  return results.map((r) => r.user_id);
-}
-
-export async function watchedUser(env: Env, userId: number) {
-  return env.DB.prepare("SELECT * FROM user_watch WHERE user_id = ?").bind(userId).first<{ user_id: number; reason: string; source: string; flagged_at: string; expires_at: string | null }>();
-}
+/**
+ * The risk watchlist is now the risk engine (lib/risk.ts). These wrappers keep
+ * the watchlist's callers - the flag/unflag buttons and API routes - working
+ * on top of it: a flag is a manual "at least High" setting, unflagging removes
+ * it, and the watchlist is everyone the engine rates High.
+ */
+export const WATCHLIST_GROUP_NAME = "User Risk: High";
 
 export interface WatchedRow {
   user_id: number;
@@ -355,83 +336,39 @@ export interface WatchedRow {
   display_name: string | null;
 }
 
-/** Everyone on the watchlist, with the user fields the console shows. */
+/** Everyone the engine rates High, with their top reason. */
 export async function watchlist(env: Env): Promise<WatchedRow[]> {
-  const { results } = await env.DB.prepare(
-    `SELECT w.user_id, w.reason, w.source, w.flagged_at, w.expires_at, u.upn, u.display_name
-       FROM user_watch w JOIN users u ON u.id = w.user_id
-      WHERE w.expires_at IS NULL OR w.expires_at > ?
-      ORDER BY w.flagged_at DESC`
-  ).bind(new Date().toISOString()).all<WatchedRow>();
-  return results;
+  const { usersAtRisk } = await import("./risk.js");
+  const manual = new Map((await env.DB.prepare("SELECT user_id, set_by, set_at, expires_at FROM risk_manual").all<{ user_id: number; set_by: string; set_at: string; expires_at: string | null }>()).results.map((r) => [r.user_id, r]));
+  return (await usersAtRisk(env))
+    .filter((r) => r.level === "high")
+    .map((r) => ({ user_id: r.user_id, upn: r.upn, display_name: r.display_name, reason: r.reasons[0]?.detail || r.reasons[0]?.label || "Set by an administrator", source: manual.has(r.user_id) ? "manual" : "engine", flagged_at: manual.get(r.user_id)?.set_at ?? r.updated_at ?? "", expires_at: manual.get(r.user_id)?.expires_at ?? null }));
 }
 
-/** Keeps the watchlist group's membership exactly the live user_watch rows. */
-async function reconcileWatchlist(env: Env): Promise<void> {
-  const group = await watchlistGroup(env);
-  if (!group) return;
-  const live = await watchlistUserIds(env);
-  const { results } = await env.DB.prepare("SELECT user_id FROM group_members WHERE group_id = ?").bind(group.id).all<{ user_id: number }>();
-  const have = new Set(results.map((r) => r.user_id));
-  const want = new Set(live);
-  const add = live.filter((id) => !have.has(id));
-  const del = results.map((r) => r.user_id).filter((id) => !want.has(id));
-  if (!add.length && !del.length) return;
-  await env.DB.batch([
-    ...add.map((uid) => env.DB.prepare("INSERT OR IGNORE INTO group_members (group_id, user_id) VALUES (?, ?)").bind(group.id, uid)),
-    ...del.map((uid) => env.DB.prepare("DELETE FROM group_members WHERE group_id = ? AND user_id = ?").bind(group.id, uid)),
-  ]);
+export async function watchedUser(env: Env, userId: number) {
+  const row = await env.DB.prepare("SELECT risk_level FROM users WHERE id = ?").bind(userId).first<{ risk_level: string }>();
+  return row?.risk_level === "high" ? (await watchlist(env)).find((w) => w.user_id === userId) ?? null : null;
 }
 
-/** Flags a user; a manual flag never lapses, an automatic one expires. */
-export async function flagUser(env: Env, userId: number, reason: string, source: "manual" | "auto:fails" | "ssf", ttlHours = 0): Promise<void> {
-  const already = await env.DB.prepare("SELECT 1 AS x FROM user_watch WHERE user_id = ?").bind(userId).first();
-  await env.DB.prepare(
-    `INSERT INTO user_watch (user_id, reason, source, flagged_at, expires_at) VALUES (?, ?, ?, ?, ?)
-     ON CONFLICT(user_id) DO UPDATE SET
-       reason = CASE WHEN user_watch.expires_at IS NULL AND user_watch.source = 'manual' AND (excluded.expires_at IS NOT NULL OR excluded.source != 'manual') THEN user_watch.reason ELSE excluded.reason END,
-       source = CASE WHEN user_watch.expires_at IS NULL AND user_watch.source = 'manual' AND (excluded.expires_at IS NOT NULL OR excluded.source != 'manual') THEN user_watch.source ELSE excluded.source END,
-       expires_at = CASE WHEN user_watch.expires_at IS NULL AND user_watch.source = 'manual' AND (excluded.expires_at IS NOT NULL OR excluded.source != 'manual') THEN user_watch.expires_at ELSE excluded.expires_at END`
-  )
-    .bind(userId, reason, source, new Date().toISOString(), ttlHours ? new Date(Date.now() + ttlHours * 3600_000).toISOString() : null)
-    .run();
-  const group = await ensureWatchlistGroup(env);
-  await env.DB.prepare("INSERT OR IGNORE INTO group_members (group_id, user_id) VALUES (?, ?)").bind(group.id, userId).run();
-  const { pushUsersById } = await import("./scim-client.js");
-  await pushUsersById(env, [userId]);
-  // New flags are a risk signal: receivers should force re-auth/step-up.
-  // Refreshed flags don't re-emit - a repeating auto-flag isn't new news.
-  if (!already) {
-    const upn = (await env.DB.prepare("SELECT upn FROM users WHERE id = ?").bind(userId).first<{ upn: string }>())?.upn;
-    if (upn) {
-      const { emitAndDrain, SSF_EVENTS } = await import("./ssf.js");
-      await emitAndDrain(env, SSF_EVENTS["risc.credential-change-required"], { format: "email", email: upn }).catch(() => undefined);
-    }
+/** A manual flag: "at least High", for ttlHours (0 = until removed). */
+export async function flagUser(env: Env, userId: number, reason: string, source: "manual" | "auto:fails" | "ssf", ttlHours = 0, actor = "an administrator"): Promise<void> {
+  const { recordSignal, setManualRisk } = await import("./risk.js");
+  if (source === "ssf") {
+    await recordSignal(env, userId, "shared_signal", { detail: reason });
+    return;
   }
+  await setManualRisk(env, userId, { mode: "floor", level: "high", reason, expiresAt: ttlHours ? new Date(Date.now() + ttlHours * 3600_000).toISOString() : null }, source === "manual" ? actor : source);
 }
 
-export async function unflagUser(env: Env, userId: number): Promise<void> {
-  await env.DB.prepare("DELETE FROM user_watch WHERE user_id = ?").bind(userId).run();
-  const group = await watchlistGroup(env);
-  if (group) {
-    await env.DB.prepare("DELETE FROM group_members WHERE group_id = ? AND user_id = ?").bind(group.id, userId).run();
-    const { pushUsersById } = await import("./scim-client.js");
-    await pushUsersById(env, [userId]);
-  }
+export async function unflagUser(env: Env, userId: number, actor = "an administrator"): Promise<void> {
+  const { removeManualRisk } = await import("./risk.js");
+  await removeManualRisk(env, userId, actor);
 }
 
-/** Cron: drop lapsed flags and keep the group row set exact. */
+/** Cron: the risk engine's sweep (decay, expiry, Cloudflare levels, list resync). */
 export async function sweepWatchlist(env: Env): Promise<number> {
-  const { results } = await env.DB.prepare("SELECT user_id FROM user_watch WHERE expires_at IS NOT NULL AND expires_at <= ?").bind(new Date().toISOString()).all<{ user_id: number }>();
-  if (results.length) {
-    await env.DB.batch(results.map((r) => env.DB.prepare("DELETE FROM user_watch WHERE user_id = ?").bind(r.user_id)));
-    await reconcileWatchlist(env);
-    const { pushUsersById } = await import("./scim-client.js");
-    await pushUsersById(env, results.map((r) => r.user_id));
-  } else {
-    await reconcileWatchlist(env);
-  }
-  return results.length;
+  const { sweepRisk } = await import("./risk.js");
+  return (await sweepRisk(env)).recalculated;
 }
 
 // ---------------------------------------------------------------------------
@@ -446,11 +383,12 @@ async function groupMemberEmails(env: Env, group: GroupRow): Promise<string[]> {
   return results.map((r) => r.upn);
 }
 
-async function watchlistEmails(env: Env): Promise<string[]> {
-  const ids = await watchlistUserIds(env);
-  if (!ids.length) return [];
-  const { results } = await env.DB.prepare("SELECT upn FROM users WHERE id IN (SELECT value FROM json_each(?))").bind(JSON.stringify(ids)).all<{ upn: string }>();
-  return results.map((r) => r.upn);
+/** Emails of the people the risk engine currently rates at a level (users.risk_level). */
+function riskEmails(level: "high" | "medium" | "low") {
+  return async (env: Env): Promise<string[]> => {
+    const { results } = await env.DB.prepare("SELECT upn FROM users WHERE risk_level = ? AND upn LIKE '%@%'").bind(level).all<{ upn: string }>();
+    return results.map((r) => r.upn);
+  };
 }
 
 async function deprovisionedEmails(env: Env): Promise<string[]> {
@@ -473,9 +411,15 @@ async function authFailIps(env: Env): Promise<string[]> {
   return results.map((r) => r.ip);
 }
 
-/** Runs every enabled sync once; failures are logged per-list, not thrown. */
-export async function syncLists(env: Env, config: CfOneConfig): Promise<{ synced: string[]; failed: Record<string, string> }> {
+/** Runs every enabled sync once (or only the keys named); failures are logged per-list, not thrown. */
+export async function syncLists(env: Env, config: CfOneConfig, only?: string[]): Promise<{ synced: string[]; failed: Record<string, string> }> {
   const enabled = await enabledListSyncs(env);
+  // The watchlist list is gone (replaced by the risk lists): remove it from the account once.
+  const old = await env.DB.prepare("SELECT cf_list_id FROM cf_lists WHERE key = 'watchlist'").first<{ cf_list_id: string }>();
+  if (old) {
+    await cfApi(env, config, `/accounts/${config.accountId}/gateway/lists/${old.cf_list_id}`, { method: "DELETE" }).catch(() => undefined);
+    await env.DB.prepare("DELETE FROM cf_lists WHERE key = 'watchlist'").run();
+  }
   const synced: string[] = [];
   const failed: Record<string, string> = {};
 
@@ -494,11 +438,12 @@ export async function syncLists(env: Env, config: CfOneConfig): Promise<{ synced
     }
   };
 
-  const valueFns: Record<string, (env: Env) => Promise<string[]>> = { watchlist: watchlistEmails, deprovisioned: deprovisionedEmails, "managed-domains": managedDomains, "auth-fail-ips": authFailIps };
+  const valueFns: Record<string, (env: Env) => Promise<string[]>> = { "risk-high": riskEmails("high"), "risk-medium": riskEmails("medium"), "risk-low": riskEmails("low"), deprovisioned: deprovisionedEmails, "managed-domains": managedDomains, "auth-fail-ips": authFailIps };
+  const wanted = (key: string) => enabled.has(key) && (!only || only.includes(key));
   for (const def of LIST_SYNCS) {
-    if (enabled.has(def.key) && valueFns[def.key]) await run(def.key, def.name, def.kind, def.description, () => valueFns[def.key]!(env));
+    if (wanted(def.key) && valueFns[def.key]) await run(def.key, def.name, def.kind, def.description, () => valueFns[def.key]!(env));
   }
-  for (const g of syncGroups) {
+  for (const g of only ? [] : syncGroups) {
     await run(`group:${g.id}`, `FlareID: ${g.name}`, "EMAIL", `Members of the ${g.name} group in FlareID`, () => groupMemberEmails(env, g));
   }
   return { synced, failed };

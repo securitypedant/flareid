@@ -13,6 +13,7 @@ import "../api/settings.js";
 import "../api/monitoring.js";
 import "../api/ldap.js";
 import "../api/cfone.js";
+import "../api/risk.js";
 import "../api/backup.js";
 import "../api/ssf.js";
 import { auditActor, bootstrapTokenValid } from "../lib/api-auth.js";
@@ -1528,8 +1529,8 @@ defineRoute({
  */
 defineRoute({
   method: "post", path: "/api/v1/recovery/admin-reset", tag: "Recovery", permission: null,
-  summary: "Re-mint a Super Admin (break-glass)", description: "Only the BOOTSTRAP_TOKEN secret is accepted, before or after setup. Loudly audited.",
-  body: z.object({ username: z.string(), password: z.string().optional() }),
+  summary: "Re-mint a Super Admin (break-glass)", description: "Only the BOOTSTRAP_TOKEN secret is accepted, before or after setup. Loudly audited. Also the recovery when the risk engine has shut every Super Admin out: the account's risk is cleared and it gets a grace period (`risk_grace_minutes`, default 60) in which no risk level blocks it.",
+  body: z.object({ username: z.string(), password: z.string().optional(), risk_grace_minutes: z.number().int().min(0).max(1440).optional() }),
   response: z.object({ ok: z.literal(true), upn: z.string(), password: z.string() }),
 }, async (c) => {
   const header = c.req.header("Authorization") ?? "";
@@ -1559,6 +1560,15 @@ defineRoute({
 
   if (result.errors.length > 0) {
     return c.json({ error: "recovery_failed", message: "Could not reset the administrator.", details: result.errors }, 400);
+  }
+
+  // Shut out by the risk engine is the other way an instance loses its Super
+  // Admins: clear this account's risk and hold off new blocks for a while.
+  const recovered = await c.env.DB.prepare("SELECT id FROM users WHERE upn = ?").bind(`${username}@${domain}`).first<{ id: number }>();
+  const grace = (body as { risk_grace_minutes?: number }).risk_grace_minutes ?? 60;
+  if (recovered) {
+    const { grantRiskGrace } = await import("../lib/risk.js");
+    await grantRiskGrace(c.env, recovered.id, grace, "bootstrap-token");
   }
 
   await logAudit(

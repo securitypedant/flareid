@@ -1,3 +1,4 @@
+import { resolveCredentialRisk } from "../lib/risk.js";
 import { Hono, type Context } from "hono";
 import type { Env } from "../env.js";
 import { authPage, AUTH_MESSAGES, fieldMsg, fieldText, formErrors, loginAppearance, msg, renderAuthMessage, requestLocale, type AppearanceHint, type AuthMessage, type Text } from "../lib/login-views.js";
@@ -210,6 +211,7 @@ async function acceptPassword(c: Context<{ Bindings: Env }>, purpose: AccountTok
   )
     .bind(hash, salt, iterations, now, user.id)
     .run();
+  await resolveCredentialRisk(c.env, user.id, "password reset by the person");
   // Whoever had the old password, or an older link, is out - and so is any
   // passkey the compromise may have seen registered: it would keep signing
   // in with no password at all. (An invitation has no old credential set to

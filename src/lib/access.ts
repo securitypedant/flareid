@@ -268,6 +268,10 @@ export async function requestAccess(ctx: ServiceCtx, target: AccessTarget, reaso
     }
     name = app.name;
   }
+  // The risk engine's levels policy can pause requests while someone is at risk.
+  const { riskPolicyFor, levelLabel } = await import("./risk.js");
+  const risk = await riskPolicyFor(ctx.env, userId);
+  if (risk.policy && !risk.policy.requestAccess) throw new ServiceError(403, `Access requests are paused while your account is rated ${levelLabel(risk.level)} risk. Contact your administrator.`);
   if (await ctx.env.DB.prepare("SELECT 1 FROM access_requests WHERE target_type = ? AND target_id = ? AND user_id = ? AND status = 'pending'").bind(target.type, target.id, userId).first()) {
     throw new ServiceError(409, `A request for "${name}" is already waiting for a decision.`);
   }

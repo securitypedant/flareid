@@ -6,7 +6,7 @@ import { drainScimDeprovisionQueue, pushUsersById, scimDeprovisionStatements } f
 import type { GroupRow, UserRow } from "../lib/types.js";
 import { afterResponse, audit, ServiceError, type ServiceCtx } from "./context.js";
 import { assertMayNameGroup, assertMayTouchGroup, assertMayTouchUser } from "./guards.js";
-import { WATCHLIST_GROUP_NAME } from "../lib/cfone.js";
+import { RESERVED_GROUP_NAMES } from "../lib/risk.js";
 import { adminRoleGroupIds } from "../lib/admin-roles.js";
 import { scimConfigured, syncGroupBestEffort } from "./scim-sync.js";
 
@@ -52,8 +52,8 @@ function checkName(input: GroupInput, existingName: string | null): void {
   // ordinary group holding it first would break that creation and borrow its
   // meaning downstream. Reserved unconditionally - an admin-scoped writer
   // squatting it breaks flag operations all the same.
-  if (input.name === WATCHLIST_GROUP_NAME && existingName !== WATCHLIST_GROUP_NAME) {
-    throw new ServiceError(400, `"${input.name}" is reserved for the system's risk watchlist.`);
+  if (RESERVED_GROUP_NAMES.includes(input.name) && existingName !== input.name) {
+    throw new ServiceError(400, `"${input.name}" is reserved for the built-in risk groups.`);
   }
 }
 

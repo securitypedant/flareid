@@ -17,7 +17,7 @@ A stream is a receiver FlareID pushes events to.
 | Session revoked | Someone's sessions are ended. |
 | Credential change | Someone's password or second factors change. |
 | Account disabled | An account is made inactive. |
-| Credential change required | Someone is flagged on the risk watchlist. |
+| Credential change required | Someone reaches High on the [risk engine](risk.md). |
 
 Events are signed with FlareID's [signing keys](signing-keys.md). Failed deliveries are retried every hour.
 
@@ -31,7 +31,7 @@ A transmitter is a trusted system that sends events to FlareID at `https://<your
 What FlareID does with an event about one of its users:
 
 - **Session revoked**: ends all their sessions and tokens.
-- **Account disabled** or **credential change required**: adds them to the [risk watchlist](cloudflare-one.md#risk-watchlist) for 24 hours.
+- **Account disabled** or **credential change required**: is a [risk engine](risk.md) signal (Security signal received: sticky, at least Medium by default).
 
 Events that aren't signed by a key from the transmitter's JWKS URL are refused.
 

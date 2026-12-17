@@ -15,12 +15,12 @@ describe("Cloudflare One page: the List sync form", () => {
 
     expect((await post("account_id=acct-1&api_token=tok-1&team=myteam&access_aud=")).headers.get("Location")).toContain("saved=1");
     // The List sync card's own form: just its hidden marker and checkboxes.
-    expect((await post("connection=1&list_watchlist=1")).headers.get("Location")).toContain("saved=1");
+    expect((await post("connection=1&list_risk-high=1")).headers.get("Location")).toContain("saved=1");
     const config = await getCfOne(env);
     expect(config?.accountId).toBe("acct-1");
     expect(config?.team).toBe("myteam");
     expect(config?.apiToken).toBe("tok-1");
-    expect([...(await enabledListSyncs(env))]).toEqual(["watchlist"]);
+    expect([...(await enabledListSyncs(env))]).toEqual(["risk-high"]);
 
     await post("connection=1");
     expect([...(await enabledListSyncs(env))]).toEqual([]);

@@ -4,6 +4,77 @@ Notable changes to FlareID. This project follows [semantic
 versioning](https://semver.org/) from v1.0.0 onward; until then, minor versions
 may break things.
 
+## [4.25.0] - 2026-12-17
+
+### Added
+- **User risk engine** (Security → Risk engine). FlareID rates each person's
+  risk as Low, Medium or High from signals:
+  - FlareID: failed passwords (a burst or a slow build-up), a failed second
+    factor after the right password, success soon after failures, password
+    spraying from their IP, a breached password detected at sign-in,
+    "This wasn't me" reports and Shared Signals events.
+  - The sign-in request (Cloudflare's request metadata): a new country,
+    impossible travel, Tor, hosting networks and a new device.
+  - Cloudflare: the person's Zero Trust risk level.
+
+  How the level is worked out:
+  - Each signal adds points, and points fade with a half-life (24 h by
+    default).
+  - **Sticky** signals keep their points until resolved (a password change
+    resolves the credential signals), so waiting out the decay doesn't work.
+  - A signal can set a floor level.
+  - Once someone reaches High it is **held** until an administrator clears
+    it or the person fixes the cause.
+
+  Every signal, threshold and weight is adjustable. A **preview** shows who
+  would move before you save, and a **scenario tester** scores a pattern and
+  shows how it fades.
+- **What each level can do.** Per level: sign in (allowed, a second factor
+  every time, or blocked), sign out everywhere on reaching it, request
+  access, use the admin console (allowed, confirm it's you on every visit,
+  or blocked), and use personal tokens and MCP. Defaults: Low unrestricted;
+  Medium needs a second factor every time, can't request access and confirms
+  for the console; High is blocked and signed out.
+- **Risk on the identity, with history.** Each person's page has a Risk card
+  showing their level, score and reasons, and a timeline of every signal and
+  level change.
+  - Administrators can set risk by hand, with a reason and an optional
+    expiry: at least a level, or pinned to exactly one.
+  - Clearing risk needs a reason.
+  - Nobody can change their own risk.
+  - Everything is audited.
+- **Built-in groups** User Risk: High, Medium and Low, following the engine.
+  They appear in the `groups` claim and SCIM.
+- **Cloudflare lists** FlareID high, medium and low risk users, replacing the
+  watchlist list and updated whenever someone's level changes.
+- **Super Admin safeguards.** Saving settings that would shut every Super
+  Admin out needs a confirmation. The break-glass reset
+  (`POST /api/v1/recovery/admin-reset`, bootstrap token only, so only the
+  Cloudflare account owner can use it) now also clears that admin's risk and
+  grants a grace period (`risk_grace_minutes`, default 60).
+- **API**: `GET/PUT /api/v1/security/risk`,
+  `POST /api/v1/security/risk/preview` and `/simulate`,
+  `GET /api/v1/security/risk/users`,
+  `GET/PUT/DELETE /api/v1/users/{username}/risk`, `GET .../risk/history`
+  and `POST .../risk/clear`. These are MCP tools too.
+- **Changelog in the docs** (/docs/changelog), generated from this file. The
+  version number in the console's top bar links to it.
+- Connect with Cloudflare also asks for `intel.read`,
+  `access-audit-log.read`, `account-analytics.read` and `teams-pii.read`,
+  for the risk engine's next signals (Cloudflare IP reputation, Access
+  logs, Gateway activity). Reconnect once to grant them.
+
+### Changed
+- **The risk watchlist is now the risk engine.**
+  - Existing flags carry over as "at least High" with the same expiry.
+  - The Risk watchlist group is now User Risk: High.
+  - The old Gateway list is removed when the new lists first sync.
+  - The flag and unflag buttons and API routes keep working: a flag sets
+    someone at least High.
+  - `lists: ["watchlist"]` still works and means the three risk lists.
+- An authentication policy's risk cap now reads FlareID's risk level, which
+  includes Cloudflare's Zero Trust level when that signal is on.
+
 ## [4.24.1] - 2026-12-17
 
 ### Fixed

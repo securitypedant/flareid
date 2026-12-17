@@ -41,6 +41,7 @@ import { SOCIAL_PROVIDERS, socialIssuer, socialMeta, socialProvider, type Social
 import { campaignItems, closeCampaign, createCampaign, decideAccessRequest, decideCertItem, getAccessRequest, getCampaign, listAccessRequests, listCampaigns } from "../lib/access.js";
 import { cfOAuthClient, cfOAuthComplete, cfOAuthDisconnect, cfOAuthRedirectUri, cfOAuthStartUrl, CF_OAUTH_SCOPES, saveCfOAuthClient } from "../lib/cf-oauth.js";
 import { setupAccessLogin } from "../lib/cf-setup.js";
+import { getRiskSettings, normalizeRiskSettings, previewRiskSettings, RATED_LEVELS, saveRiskSettings, SIGNAL_BY_KEY, SIGNALS as RISK_SIGNALS, simulateScenario, superAdminsLockedOut, sweepRisk, usersAtRisk, type RiskSettings, type ScenarioStep, type SignalKey, clearRisk, isRiskLevel, levelLabel, removeManualRisk, RISK_LEVELS, riskPolicyFor, setManualRisk, userRiskHistory, userRiskView, type RiskHistoryItem, type RiskLevel, type UserRiskView } from "../lib/risk.js";
 import { ACCESS_APPS_SYNC_HOURS, accessAppHref, accessAppsSyncHours, accessJwtFor, cfOneClearCaches, cfOneReady, configureAccessApp, enabledListSyncs, flagUser, getCfOne, grantHints, LIST_SYNCS, listAccessApps, listSyncStatus, riskScoreFor, saveCfOne, setEnabledListSyncs, sweepWatchlist, syncAccessApps, syncLists, unflagUser, watchedUser, watchlist } from "../lib/cfone.js";
 import { drainSsfOutbox } from "../lib/ssf.js";
 import { getRateLimitPolicy } from "../lib/rate-limit.js";
@@ -232,6 +233,27 @@ admin.use("/admin/*", async (c, next) => {
   return next();
 });
 
+/**
+ * The risk engine's levels policy for the console (lib/risk.ts): a level can
+ * close it, or ask for "confirm it's you" on every visit (a fresh step-up
+ * within the window, for pages as well as changes). Recovery when every Super
+ * Admin is shut out is the break-glass reset, which only the Cloudflare
+ * account owner can reach (BOOTSTRAP_TOKEN).
+ */
+admin.use("/admin/*", async (c, next) => {
+  if (c.req.path.startsWith("/admin/reauth")) return next();
+  const { level, policy } = await riskPolicyFor(c.env, c.get("user").id);
+  if (!policy || policy.console === "allow") return next();
+  if (policy.console === "block") {
+    return consoleError(c, `Your account is rated ${levelLabel(level)} risk, so the admin console is closed to it for now. Another administrator can review your risk on your user page; if nobody can, the Cloudflare account owner can use FlareID's break-glass recovery.`, 403);
+  }
+  if (c.req.method === "GET" && !(await isFreshlyAuthenticated(c.env, c.get("sessionId"), { superAdmin: Boolean(c.get("isSuperAdmin")) }))) {
+    const here = c.req.path + (new URL(c.req.url).search || "");
+    return c.redirect(`/admin/reauth?next=${encodeURIComponent(here)}&risk=${level}`, 303);
+  }
+  return next();
+});
+
 /** Sensitive actions need a recent sign-in or re-authentication (step-up.ts). */
 admin.use("/admin/*", async (c, next) => {
   if (!isSensitive(c.req.method, c.req.path) || (await isFreshlyAuthenticated(c.env, c.get("sessionId"), { superAdmin: Boolean(c.get("isSuperAdmin")) }))) return next();
@@ -280,6 +302,7 @@ admin.get("/admin/reauth", async (c) => {
   const next = safeNext(c.req.query("next"));
   const back = safeNext(c.req.query("back") ?? next);
   const held = next.startsWith("/admin/reauth/resume");
+  const riskQ = ["low", "medium", "high"].includes(c.req.query("risk") ?? "") ? (c.req.query("risk") as "low" | "medium" | "high") : null;
   const hasPasskey = await userHasPasskey(c.env, user.id);
   const emailStep = await reauthNeedsEmailCode(c.env, user);
   const sentTo = c.req.query("sent");
@@ -294,7 +317,9 @@ admin.get("/admin/reauth", async (c) => {
         </div>
         <div class="stepup-hold">
           ${
-            held
+            riskQ
+              ? `<strong>Your account is rated ${escapeHtml(levelLabel(riskQ))} risk.</strong>While it is, the admin console asks you to confirm it's you on every visit (at most every ${STEP_UP_WINDOW_MINUTES} minutes). Confirm to open the page you asked for.`
+              : held
               ? `<strong>Your change on ${escapeHtml(stepUpPlace(back))} is on hold.</strong>It changes credentials or security settings, and you last signed in more than ${STEP_UP_WINDOW_MINUTES} minutes ago. Confirm and it is saved straight away - nothing to retype.`
               : `<strong>You'll need to submit your change again.</strong>The change on ${escapeHtml(stepUpPlace(back))} changes credentials or security settings, and you last signed in more than ${STEP_UP_WINDOW_MINUTES} minutes ago. It couldn't be held (a file upload or a very large form), so after you confirm you'll go back to it.`
           }
@@ -608,7 +633,7 @@ function adminNav(active: string, sub = "", visible?: Set<string>, pending = 0) 
           .join("");
       }
       if (key === "security" && active === "security") {
-        return link + [["settings", "/admin/security", "Settings"], ["policies", "/admin/security/policies", "Policies"], ["factors", "/admin/security/factors", "Factors"], ["roles", "/admin/security/roles", "Roles"], ["signing-keys", "/admin/security/signing-keys", "Signing keys"]]
+        return link + [["settings", "/admin/security", "Settings"], ["policies", "/admin/security/policies", "Policies"], ["factors", "/admin/security/factors", "Factors"], ["risk", "/admin/security/risk", "Risk engine"], ["roles", "/admin/security/roles", "Roles"], ["signing-keys", "/admin/security/signing-keys", "Signing keys"]]
           .map(([k, h, l]) => `<a href="${h}" class="sub${(sub || "settings") === k ? " active" : ""}">${l}</a>`)
           .join("");
       }
@@ -1661,9 +1686,10 @@ admin.get("/admin/users/:id", async (c) => {
   const currentSchemaName = userSchemas.find((s) => s.id === currentSchemaId)?.name ?? "none";
   const mastered = new Set(await getMasteredFields(c.env));
   const masteredNote = ' <span class="muted" style="font-weight:400;">(mastered by provisioning)</span>';
-  const watch = await watchedUser(c.env, id);
   const cfConfig = await getCfOne(c.env);
   const risk = cfOneReady(cfConfig) ? await riskScoreFor(c.env, cfConfig!, user.upn) : null;
+  const userRisk = (await userRiskView(c.env, id))!;
+  const riskHistory = await userRiskHistory(c.env, id, 60);
 
   const staticGroups = groups.filter((g) => !parseRule(g.rule));
   const dynamicGroups = dynamicGroupsFor(user, groups);
@@ -1871,22 +1897,13 @@ admin.get("/admin/users/:id", async (c) => {
         </div>
         <div class="sec-row">
           <div>
-            <h3>Risk ${watch ? '<span class="badge badge-disabled">On watchlist</span>' : '<span class="badge badge-active">Not flagged</span>'}${risk ? ` <span class="badge badge-pending">Cloudflare risk: ${escapeHtml(risk.level)}</span>` : ""}</h3>
-            <p class="muted">${
-              watch
-                ? `${escapeHtml(watch.reason)} &middot; flagged ${ts(watch.flagged_at)} by ${escapeHtml(watch.source)}${watch.expires_at ? ` &middot; clears ${ts(watch.expires_at)}` : " until cleared"}.`
-                : risk
-                  ? `Cloudflare Zero Trust reports <strong>${escapeHtml(risk.level)}</strong>${risk.events.length ? ` (${risk.events.length} recent event${risk.events.length === 1 ? "" : "s"})` : ""}. Flagging puts them on the risk watchlist, syncable to Cloudflare One or SCIM.`
-                  : `The risk watchlist tightens inspection for flagged people via Cloudflare One or SCIM group sync. ${cfOneReady(cfConfig) ? "" : "Connect Cloudflare One under Integrations to also show their Zero Trust risk score here."}`
-            }</p>
+            <h3>Risk ${riskBadge(userRisk.level)}${userRisk.held ? ' <span class="badge badge-disabled">High held</span>' : ""}${userRisk.manual ? ` <span class="badge badge-neutral">${userRisk.manual.mode === "pin" ? "Pinned" : "At least"} ${escapeHtml(levelLabel(userRisk.manual.level))}</span>` : ""}${risk ? ` <span class="badge badge-pending">Cloudflare: ${escapeHtml(risk.level)}</span>` : ""}</h3>
+            <p class="muted">${userRisk.level === "none" ? "No risk signals right now." : `Score ${userRisk.score}${userRisk.reasons[0] ? ` &middot; mostly ${escapeHtml(userRisk.reasons[0].label.toLowerCase())}` : ""}.`} <a href="#risk">Details and history</a></p>
           </div>
-          ${
-            watch
-              ? `<form method="POST" action="/admin/users/${id}/unwatch"><button class="secondary" type="submit">Clear flag</button></form>`
-              : `<form method="POST" action="/admin/users/${id}/watch"><input type="hidden" name="reason" value="Flagged from the user page" /><button class="secondary" type="submit">Flag on watchlist</button></form>`
-          }
         </div>
       `)}
+
+      <div id="risk">${cardSection(userRiskCard(id, userRisk, riskHistory, isSelf, Boolean(c.get("isSuperAdmin")) || grants(c.get("access")?.perms ?? [], "security:write")))}</div>
 
       <div class="two-col">
       ${cardSection(`
@@ -2095,6 +2112,110 @@ admin.post("/admin/users/:id/unwatch", async (c) => {
   await unflagUser(c.env, id);
   await audit(consoleCtx(c), "cfone.user_unflagged", user.upn);
   return c.redirect(`/admin/users/${id}?saved=1`, 302);
+});
+
+// ---------------------------------------------------------------------------
+// A person's risk (lib/risk.ts): the card on their page and its actions
+// ---------------------------------------------------------------------------
+
+function riskBadge(level: RiskLevel): string {
+  const cls = level === "high" ? "badge-disabled" : level === "medium" ? "badge-pending" : level === "low" ? "badge-neutral" : "badge-active";
+  return `<span class="badge ${cls}">${level === "none" ? "No risk" : `${levelLabel(level)} risk`}</span>`;
+}
+
+function userRiskCard(id: number, r: UserRiskView, history: RiskHistoryItem[], isSelf: boolean, canEdit: boolean): string {
+  const levelOptions = (sel: string) => RISK_LEVELS.map((l) => `<option value="${l}"${l === sel ? " selected" : ""}>${levelLabel(l)}</option>`).join("");
+  return `
+    <div class="row between" style="margin:0 0 8px; align-items:flex-start;">
+      <h2 style="margin:0;">Risk</h2>
+      <div>${riskBadge(r.level)} <span class="muted">score ${r.score}</span></div>
+    </div>
+    <p class="muted" style="margin-top:0;">Set by the <a href="/admin/security/risk">risk engine</a> from signals that add points and fade over time${r.held ? ". <strong>High is being held</strong>: fading points won't lower it until someone clears it or the cause is fixed (a password change fixes credential signals)" : ""}${r.grace_until ? `. Break-glass grace until ${ts(r.grace_until)}: no level blocks this account` : ""}.</p>
+    ${
+      r.reasons.length
+        ? `<table><thead><tr><th>Why</th><th>Points now</th><th>Since</th></tr></thead><tbody>${r.reasons
+            .map((x) => `<tr><td><strong>${escapeHtml(x.label)}</strong>${x.sticky ? ' <span class="badge badge-neutral">sticky</span>' : ""}${x.floor !== "none" ? ` <span class="badge badge-pending">at least ${escapeHtml(levelLabel(x.floor))}</span>` : ""}<br /><span class="muted">${escapeHtml(x.detail)}</span></td><td>${x.points}</td><td>${ts(x.at)}</td></tr>`)
+            .join("")}</tbody></table>`
+        : ""
+    }
+    ${r.manual ? `<p><strong>${r.manual.mode === "pin" ? "Pinned to" : "Set to at least"} ${escapeHtml(levelLabel(r.manual.level))}</strong> by ${escapeHtml(r.manual.set_by)} ${ts(r.manual.set_at)}${r.manual.expires_at ? `, until ${ts(r.manual.expires_at)}` : ""}: ${escapeHtml(r.manual.reason)}</p>` : ""}
+    ${
+      !canEdit
+        ? ""
+        : isSelf
+          ? `<p class="muted">You can't change your own risk - another administrator has to.</p>`
+          : `<details class="advanced"><summary><strong>Set risk by hand</strong></summary>
+              <form method="POST" action="/admin/users/${id}/risk" style="margin-top:10px;">
+                <div class="field-row">
+                  <div><label for="risk_mode">How</label><select id="risk_mode" name="mode"><option value="floor">At least this level (signals can raise it)</option><option value="pin">Exactly this level (the engine is ignored)</option></select></div>
+                  <div><label for="risk_level">Level</label><select id="risk_level" name="level">${levelOptions(r.manual?.level ?? "high")}</select></div>
+                </div>
+                <div class="field-row">
+                  <div><label for="risk_reason">Reason</label><input type="text" id="risk_reason" name="reason" required maxlength="300" placeholder="Investigating unusual sign-ins" /></div>
+                  <div><label for="risk_hours">For how long</label><select id="risk_hours" name="hours"><option value="0">Until removed</option><option value="1">1 hour</option><option value="24">1 day</option><option value="168">1 week</option><option value="720">30 days</option></select></div>
+                </div>
+                <div class="form-actions end" style="margin:0;"><button class="primary" type="submit">Set risk</button></div>
+              </form>
+            </details>
+            <div class="row" style="gap:8px; margin-top:10px; flex-wrap:wrap;">
+              ${r.manual ? `<form method="POST" action="/admin/users/${id}/risk/remove" style="margin:0;"><button class="secondary" type="submit">Remove manual setting</button></form>` : ""}
+              ${
+                r.level !== "none" || r.held
+                  ? `<form method="POST" action="/admin/users/${id}/risk/clear" style="margin:0; display:flex; gap:8px;"><input type="text" name="reason" required maxlength="300" placeholder="Why it's safe (reviewed with them...)" style="margin:0; min-width:240px;" /><button class="secondary" type="submit">Clear risk</button></form>`
+                  : ""
+              }
+            </div>`
+    }
+    <h3 style="margin-top:18px;">History</h3>
+    ${
+      history.length
+        ? `<table><thead><tr><th>When</th><th>What</th><th>Detail</th></tr></thead><tbody>${history
+            .map((h) =>
+              h.kind === "level"
+                ? `<tr><td>${ts(h.at)}</td><td><strong>${escapeHtml(h.label)}</strong></td><td>${escapeHtml(h.detail)}${h.actor && h.actor !== "risk engine" ? ` <span class="muted">(${escapeHtml(h.actor)})</span>` : ""}</td></tr>`
+                : `<tr><td>${ts(h.at)}</td><td>${escapeHtml(h.label)} <span class="muted">+${h.points}${h.sticky ? ", sticky" : ""}${h.floor && h.floor !== "none" ? `, at least ${escapeHtml(h.floor)}` : ""}</span></td><td>${escapeHtml(h.detail)}${h.ip ? ` <span class="muted">from ${escapeHtml(h.ip)}</span>` : ""}${h.resolved_at ? ` <span class="badge badge-active">resolved ${ts(h.resolved_at)}${h.resolved_by ? ` &middot; ${escapeHtml(h.resolved_by)}` : ""}</span>` : ""}</td></tr>`
+            )
+            .join("")}</tbody></table>`
+        : `<p class="muted">Nothing yet.</p>`
+    }`;
+}
+
+async function riskTarget(c: Context<{ Bindings: Env }>): Promise<{ id: number; upn: string } | Response> {
+  const id = Number(c.req.param("id"));
+  const user = await c.env.DB.prepare("SELECT id, upn FROM users WHERE id = ?").bind(id).first<{ id: number; upn: string }>();
+  if (!user) return consoleError(c, "That item doesn't exist any more - it may have been deleted.", 404);
+  if (c.get("user").id === id) return consoleError(c, "You can't change your own risk - another administrator has to.", 403);
+  if (!(c.get("isSuperAdmin") || grants(c.get("access")?.perms ?? [], "security:write"))) return consoleError(c, "Changing someone's risk needs permission to change security settings.", 403);
+  await assertMayTouchUser(consoleCtx(c), id);
+  return user;
+}
+
+admin.post("/admin/users/:id/risk", async (c) => {
+  const t = await riskTarget(c);
+  if (t instanceof Response) return t;
+  const body = await c.req.parseBody();
+  const level = String(body.level ?? "");
+  const reason = String(body.reason ?? "").trim().slice(0, 300);
+  if (!isRiskLevel(level) || !reason) return c.redirect(`/admin/users/${t.id}?error=${encodeURIComponent("Pick a level and give a reason.")}#risk`, 302);
+  const hours = Math.max(0, Number(body.hours ?? 0) || 0);
+  await setManualRisk(c.env, t.id, { mode: body.mode === "pin" ? "pin" : "floor", level, reason, expiresAt: hours ? new Date(Date.now() + hours * 3_600_000).toISOString() : null }, c.get("user").upn, { request: c.req.raw, defer: (p) => c.executionCtx.waitUntil(p) });
+  return c.redirect(`/admin/users/${t.id}?saved=1#risk`, 302);
+});
+
+admin.post("/admin/users/:id/risk/remove", async (c) => {
+  const t = await riskTarget(c);
+  if (t instanceof Response) return t;
+  await removeManualRisk(c.env, t.id, c.get("user").upn, { request: c.req.raw, defer: (p) => c.executionCtx.waitUntil(p) });
+  return c.redirect(`/admin/users/${t.id}?saved=1#risk`, 302);
+});
+
+admin.post("/admin/users/:id/risk/clear", async (c) => {
+  const t = await riskTarget(c);
+  if (t instanceof Response) return t;
+  const reason = String((await c.req.parseBody()).reason ?? "").trim().slice(0, 300);
+  if (!reason) return c.redirect(`/admin/users/${t.id}?error=${encodeURIComponent("Say why it's safe to clear.")}#risk`, 302);
+  await clearRisk(c.env, t.id, c.get("user").upn, reason, { request: c.req.raw, defer: (p) => c.executionCtx.waitUntil(p) });
+  return c.redirect(`/admin/users/${t.id}?saved=1#risk`, 302);
 });
 
 admin.post("/admin/users/:id/sessions/revoke-all", async (c) => {
@@ -3656,7 +3777,7 @@ admin.get(CFONE, async (c) => {
         <ul class="muted" style="margin:0 0 14px; padding-left:20px;">
           <li>keep Gateway lists in step with FlareID groups (<strong>List sync</strong> below);</li>
           <li>pull in your Access applications, so people see them on their Applications page and can be granted them through groups;</li>
-          <li>see each person's Zero Trust risk score and push the risk watchlist.</li>
+          <li>feed each person's Zero Trust risk into FlareID's risk engine, and push its High, Medium and Low risk lists.</li>
         </ul>
         <div class="field-row">
           <div>
@@ -3787,8 +3908,8 @@ admin.get(CFONE, async (c) => {
         }
       `)}
       ${cardSection(`
-        <h2>Risk watchlist</h2>
-        <p class="muted">Flagged people land in the <em>Risk watchlist</em> system group - sync its emails to a Cloudflare list, or to any SCIM target, to tighten their inspection. A burst of failed sign-ins flags someone automatically for 24h.</p>
+        <h2>High risk</h2>
+        <p class="muted">People the <a href="/admin/security/risk">risk engine</a> rates High - from its signals or set by hand. They're in the built-in <em>User Risk: High</em> group (and Medium and Low in theirs), which the risk lists above push to Cloudflare. Setting someone here makes them at least High; clearing removes that setting.</p>
         ${
           watched.length
             ? `<table>
@@ -3806,7 +3927,7 @@ admin.get(CFONE, async (c) => {
                   )
                   .join("")}</tbody>
               </table>`
-            : '<p class="muted">Nobody is flagged.</p>'
+            : '<p class="muted">Nobody is rated High.</p>'
         }
         <form method="POST" action="${CFONE}/watch" style="margin-top:12px;">
           <div class="field-row">
@@ -3814,7 +3935,7 @@ admin.get(CFONE, async (c) => {
             <div><input type="text" name="reason" placeholder="Reason - shown on the user page" maxlength="300" required /></div>
             <div><input type="number" name="ttl_hours" min="0" placeholder="Hours (blank = until cleared)" style="width:200px;" /></div>
           </div>
-          <button class="secondary" type="submit">Flag on watchlist</button>
+          <button class="secondary" type="submit">Set as High risk</button>
         </form>
       `)}
       `,
@@ -4081,7 +4202,7 @@ admin.get(SIGNALS, async (c) => {
       `)}
       ${cardSection(`
         <h2>Inbound transmitters</h2>
-        <p class="muted">Issuers whose SETs we accept at <code>${escapeHtml(issuer)}/ssf/receive</code>, verified against their JWKS. A session-revoked event kills the person's sessions; a credential or risk event puts them on the risk watchlist for 24h.</p>
+        <p class="muted">Issuers whose SETs we accept at <code>${escapeHtml(issuer)}/ssf/receive</code>, verified against their JWKS. A session-revoked event kills the person's sessions; a credential or risk event is a risk-engine signal (Security signal received).</p>
         <table>
           <thead><tr><th>Transmitter</th><th>JWKS</th><th></th></tr></thead>
           <tbody>${txRows}</tbody>
@@ -6602,6 +6723,199 @@ async function adminMfaWarning(env: Env): Promise<string> {
     The policy that applies to ${relaxed.length === 1 ? "them" : "each of them"} does not require one, so ${names} can sign in to the admin console with a password alone.
     To require one again, add their admin group (such as Super Admins) to a policy that requires a second factor, such as "Password and a second factor".</div>`;
 }
+
+// ---------------------------------------------------------------------------
+// Security -> Risk engine (lib/risk.ts)
+// ---------------------------------------------------------------------------
+
+/** The settings form's fields into a settings document (normalizeRiskSettings clamps the rest). */
+function riskSettingsFromForm(body: Record<string, string | File | (string | File)[]>): RiskSettings {
+  const v = (k: string) => String(Array.isArray(body[k]) ? (body[k] as unknown[])[0] : (body[k] ?? ""));
+  const on = (k: string) => v(k) === "1";
+  const signals: Record<string, unknown> = {};
+  for (const def of RISK_SIGNALS) {
+    const one: Record<string, unknown> = { enabled: on(`sig_${def.key}_enabled`), points: Number(v(`sig_${def.key}_points`)), sticky: on(`sig_${def.key}_sticky`), floor: v(`sig_${def.key}_floor`) };
+    for (const p of def.params) one[p.key] = Number(v(`sig_${def.key}_${p.key}`));
+    signals[def.key] = one;
+  }
+  const levels: Record<string, unknown> = {};
+  for (const l of RATED_LEVELS) levels[l] = { signIn: v(`lvl_${l}_signIn`), console: v(`lvl_${l}_console`), revokeSessions: on(`lvl_${l}_revokeSessions`), requestAccess: on(`lvl_${l}_requestAccess`), personalTokens: on(`lvl_${l}_personalTokens`) };
+  return normalizeRiskSettings({
+    thresholds: { low: Number(v("th_low")), medium: Number(v("th_medium")), high: Number(v("th_high")) },
+    halfLifeHours: Number(v("half_life")),
+    retentionDays: Number(v("retention")),
+    holdHigh: on("hold_high"),
+    cfMap: { low: v("cf_low"), medium: v("cf_medium"), high: v("cf_high") },
+    hostingAsns: v("hosting_asns").split(/[\s,]+/).map((x) => Number(x.replace(/^AS/i, ""))).filter((n) => n > 0),
+    signals,
+    levels,
+  });
+}
+
+interface RiskPageExtras {
+  preview?: Awaited<ReturnType<typeof previewRiskSettings>>;
+  scenario?: ReturnType<typeof simulateScenario>;
+  steps?: ScenarioStep[];
+  error?: string;
+  lockout?: string[];
+  unsaved?: boolean;
+}
+
+async function riskEnginePage(c: Context<{ Bindings: Env }>, s: RiskSettings, x: RiskPageExtras = {}) {
+  const atRisk = await usersAtRisk(c.env, 200);
+  const cf = await getCfOne(c.env);
+  const sel = (name: string, value: string, opts: [string, string][]) => `<select name="${name}" style="margin:0;">${opts.map(([k, l]) => `<option value="${k}"${k === value ? " selected" : ""}>${l}</option>`).join("")}</select>`;
+  const chk = (name: string, on: boolean, label = "") => `<label class="check-row" style="margin:0;"><input type="checkbox" name="${name}" value="1"${on ? " checked" : ""} />${label}</label>`;
+  const num = (name: string, value: number | undefined, min: number, max: number, width = 80) => `<input type="number" name="${name}" value="${value ?? ""}" min="${min}" max="${max}" step="any" style="width:${width}px; margin:0;" />`;
+  const levelOpts: [string, string][] = RISK_LEVELS.map((l) => [l, l === "none" ? "No floor" : `At least ${levelLabel(l)}`]);
+  const steps = x.steps?.length ? x.steps : [{ signal: "failed_password" as SignalKey, hoursAgo: 1 }, { signal: "success_after_failures" as SignalKey, hoursAgo: 0 }, { signal: "new_country" as SignalKey, hoursAgo: 0 }];
+  const stepRows = Array.from({ length: 6 }, (_, i) => steps[i]);
+  return c.html(
+    layout(
+      c,
+      "Risk engine",
+      `
+      ${c.req.query("saved") ? successBanner("Saved. Everyone with live risk is being recalculated.") : ""}
+      ${x.error ? `<p class="error">${escapeHtml(x.error)}</p>` : ""}
+      ${cardSection(`
+        <h2>How it works</h2>
+        <p class="muted">Each signal adds points when it fires. Points fade with the <strong>half-life</strong>, so risk drops once the behaviour stops - unless the signal is <strong>sticky</strong>, when its points stay until it's resolved (a password change resolves the credential signals; an administrator can clear anything). A signal can also set a <strong>floor</strong>: a level the person stays at while it's live. The score decides the level: <strong>Low</strong> (a single data point), <strong>Medium</strong> (several) or <strong>High</strong>. Levels fill the built-in <em>User Risk</em> groups, the Cloudflare lists${cf ? "" : " (once Cloudflare One is connected)"}, and decide what people can do below.</p>
+      `)}
+      ${cardSection(`
+        <div class="row between" style="margin:0 0 6px;"><h2 style="margin:0;">People at risk</h2><span class="muted">${atRisk.length} ${atRisk.length === 1 ? "person" : "people"}</span></div>
+        ${
+          atRisk.length
+            ? `<table><thead><tr><th>Person</th><th>Level</th><th>Score</th><th>Mostly</th><th>Updated</th></tr></thead><tbody>${atRisk
+                .map((r) => `<tr><td><a href="/admin/users/${r.user_id}#risk">${escapeHtml(r.display_name || r.upn)}</a><br /><span class="muted">${escapeHtml(r.upn)}</span></td><td>${riskBadge(r.level)}${r.manual ? ` <span class="badge badge-neutral">${r.manual.startsWith("pin") ? "pinned" : "manual"}</span>` : ""}</td><td>${r.score}</td><td>${escapeHtml(r.reasons[0]?.label ?? "Set by hand")}</td><td>${r.updated_at ? ts(r.updated_at) : ""}</td></tr>`)
+                .join("")}</tbody></table>`
+            : `<p class="muted">Nobody is at risk right now.</p>`
+        }
+      `)}
+      <form method="POST" action="/admin/security/risk">
+      ${
+        x.preview
+          ? cardSection(`
+        <h2>Preview${x.unsaved ? " (not saved)" : ""}</h2>
+        <table><thead><tr><th></th>${RISK_LEVELS.slice(1).map((l) => `<th>${levelLabel(l)}</th>`).join("")}</tr></thead><tbody>
+          <tr><td>Now</td>${RISK_LEVELS.slice(1).map((l) => `<td>${x.preview!.current[l]}</td>`).join("")}</tr>
+          <tr><td><strong>With these settings</strong></td>${RISK_LEVELS.slice(1).map((l) => `<td><strong>${x.preview!.counts[l]}</strong> ${x.preview!.counts[l] !== x.preview!.current[l] ? `<span class="muted">(${x.preview!.counts[l] - x.preview!.current[l] > 0 ? "+" : ""}${x.preview!.counts[l] - x.preview!.current[l]})</span>` : ""}</td>`).join("")}</tr>
+        </tbody></table>
+        ${x.preview.changes.length ? `<p class="muted" style="margin-bottom:0;">Would move: ${x.preview.changes.slice(0, 20).map((ch) => `${escapeHtml(ch.upn)} (${levelLabel(ch.from)} &rarr; ${levelLabel(ch.to)})`).join(", ")}${x.preview.changes.length > 20 ? ", ..." : ""}</p>` : `<p class="muted" style="margin-bottom:0;">Nobody would change level.</p>`}
+      `)
+          : ""
+      }
+      ${cardSection(`
+        <h2>Levels</h2>
+        <div class="field-row">
+          <div><label>Low from (points)</label>${num("th_low", s.thresholds.low, 1, 1000, 120)}</div>
+          <div><label>Medium from</label>${num("th_medium", s.thresholds.medium, 1, 1000, 120)}</div>
+          <div><label>High from</label>${num("th_high", s.thresholds.high, 1, 1000, 120)}</div>
+        </div>
+        <div class="field-row">
+          <div><label>Half-life (hours)</label>${num("half_life", s.halfLifeHours, 1, 2160, 120)}<p class="muted" style="margin:4px 0 0;">Points halve this often (sticky signals don't fade).</p></div>
+          <div><label>Keep events (days)</label>${num("retention", s.retentionDays, 7, 730, 120)}</div>
+          <div style="padding-top:22px;">${chk("hold_high", s.holdHigh, " Hold High until cleared or fixed")}<p class="muted" style="margin:4px 0 0;">Waiting out the decay doesn't lower a High.</p></div>
+        </div>
+      `)}
+      ${cardSection(`
+        <h2>Signals</h2>
+        <table><thead><tr><th>On</th><th>Signal</th><th>Settings</th><th>Points</th><th>Sticky</th><th>Floor</th></tr></thead><tbody>
+        ${RISK_SIGNALS.map((d) => {
+          const v = s.signals[d.key];
+          const needsCf = d.source === "Cloudflare" && !cf;
+          return `<tr>
+            <td>${chk(`sig_${d.key}_enabled`, v.enabled)}</td>
+            <td><strong>${escapeHtml(d.label)}</strong> <span class="badge badge-neutral">${d.source}</span><br /><span class="muted">${escapeHtml(d.description)}${needsCf ? " <strong>Connect Cloudflare One first.</strong>" : ""}</span></td>
+            <td>${d.params.length ? d.params.map((p) => `<span class="muted">${escapeHtml(p.label)}</span> ${num(`sig_${d.key}_${p.key}`, v[p.key], p.min, p.max, 70)}`).join(" ") : '<span class="muted">-</span>'}</td>
+            <td>${num(`sig_${d.key}_points`, v.points, 0, 1000, 70)}</td>
+            <td>${chk(`sig_${d.key}_sticky`, v.sticky)}</td>
+            <td>${d.key === "cloudflare_risk" ? '<span class="muted">Mapped below</span><input type="hidden" name="sig_cloudflare_risk_floor" value="none" />' : sel(`sig_${d.key}_floor`, v.floor, levelOpts)}</td>
+          </tr>`;
+        }).join("")}
+        </tbody></table>
+        <div class="field-row" style="margin-top:12px;">
+          <div><label>Cloudflare Low means</label>${sel("cf_low", s.cfMap.low, levelOpts)}</div>
+          <div><label>Cloudflare Medium means</label>${sel("cf_medium", s.cfMap.medium, levelOpts)}</div>
+          <div><label>Cloudflare High means</label>${sel("cf_high", s.cfMap.high, levelOpts)}</div>
+        </div>
+        <label for="hosting_asns">Hosting networks (ASNs)</label>
+        <textarea id="hosting_asns" name="hosting_asns" rows="2">${escapeHtml(s.hostingAsns.join(", "))}</textarea>
+      `)}
+      ${cardSection(`
+        <h2>What each level can do</h2>
+        <table><thead><tr><th></th>${RATED_LEVELS.map((l) => `<th>${riskBadge(l)}</th>`).join("")}</tr></thead><tbody>
+          <tr><td>Sign in</td>${RATED_LEVELS.map((l) => `<td>${sel(`lvl_${l}_signIn`, s.levels[l].signIn, [["allow", "Allowed"], ["mfa", "Second factor every time"], ["block", "Blocked"]])}</td>`).join("")}</tr>
+          <tr><td>Sign out everywhere on reaching it</td>${RATED_LEVELS.map((l) => `<td>${chk(`lvl_${l}_revokeSessions`, s.levels[l].revokeSessions)}</td>`).join("")}</tr>
+          <tr><td>Request group or app access</td>${RATED_LEVELS.map((l) => `<td>${chk(`lvl_${l}_requestAccess`, s.levels[l].requestAccess)}</td>`).join("")}</tr>
+          <tr><td>Admin console (administrators)</td>${RATED_LEVELS.map((l) => `<td>${sel(`lvl_${l}_console`, s.levels[l].console, [["allow", "Allowed"], ["stepup", "Confirm it's you every visit"], ["block", "Blocked"]])}</td>`).join("")}</tr>
+          <tr><td>Personal tokens and AI assistants (MCP)</td>${RATED_LEVELS.map((l) => `<td>${chk(`lvl_${l}_personalTokens`, s.levels[l].personalTokens)}</td>`).join("")}</tr>
+        </tbody></table>
+        <p class="muted" style="margin-bottom:0;">Nobody can clear their own risk. If every Super Admin ends up blocked, recovery is the break-glass reset, which only the Cloudflare account owner can run (it needs the <code>BOOTSTRAP_TOKEN</code> secret): it clears that admin's risk and gives an hour's grace.</p>
+        ${x.lockout ? `<p class="error" style="margin-top:10px;">These settings would shut every Super Admin out (${x.lockout.map(escapeHtml).join(", ")}).</p>${chk("confirm_lockout", false, " I understand - save anyway")}` : ""}
+      `)}
+      <div class="form-actions end" style="margin:0 0 18px;"><button class="secondary" type="submit" formaction="/admin/security/risk/preview">Preview</button><button class="primary" type="submit">Save</button></div>
+
+      ${cardSection(`
+        <h2>Scenario tester</h2>
+        <p class="muted">Describe a pattern and see the score and level it would produce with the settings above (saved or not), and how it fades over two days. Nothing is recorded.</p>
+        <table><thead><tr><th>Signal</th><th>Hours ago</th></tr></thead><tbody>
+          ${stepRows.map((st, i) => `<tr><td>${sel(`sc_signal_${i}`, st?.signal ?? "", [["", "-"], ...RISK_SIGNALS.map((d) => [d.key, d.label] as [string, string])])}</td><td>${num(`sc_hours_${i}`, st?.hoursAgo ?? 0, 0, 2160, 90)}</td></tr>`).join("")}
+        </tbody></table>
+        <div class="form-actions end" style="margin:0;"><button class="secondary" type="submit" formaction="/admin/security/risk/simulate">Test this pattern</button></div>
+        ${
+          x.scenario
+            ? `<h3>Result: ${riskBadge(x.scenario.now.level)} <span class="muted">score ${x.scenario.now.score}</span></h3>
+               ${x.scenario.now.reasons.length ? `<ul class="muted">${x.scenario.now.reasons.map((r) => `<li>${escapeHtml(r.label)}: ${r.points}${r.sticky ? " (sticky)" : ""}${r.floor !== "none" ? `, at least ${levelLabel(r.floor)}` : ""}</li>`).join("")}</ul>` : ""}
+               <table><thead><tr><th>In</th>${x.scenario.timeline.map((t) => `<th>${t.hours ? `${t.hours} h` : "now"}</th>`).join("")}</tr></thead><tbody>
+                 <tr><td>Score</td>${x.scenario.timeline.map((t) => `<td>${t.score}</td>`).join("")}</tr>
+                 <tr><td>Level</td>${x.scenario.timeline.map((t) => `<td>${levelLabel(t.level)}</td>`).join("")}</tr>
+               </tbody></table>`
+            : ""
+        }
+      `)}
+      </form>
+      `,
+      [{ label: "Admin", href: "/admin" }, SECURITY_CRUMB, { label: "Risk engine" }]
+    )
+  );
+}
+
+function scenarioFromForm(body: Record<string, string | File | (string | File)[]>): ScenarioStep[] {
+  const steps: ScenarioStep[] = [];
+  for (let i = 0; i < 6; i++) {
+    const signal = String(body[`sc_signal_${i}`] ?? "");
+    if (SIGNAL_BY_KEY.has(signal as SignalKey)) steps.push({ signal: signal as SignalKey, hoursAgo: Math.max(0, Number(body[`sc_hours_${i}`] ?? 0) || 0) });
+  }
+  return steps;
+}
+
+admin.get("/admin/security/risk", async (c) => riskEnginePage(c, await getRiskSettings(c.env)));
+
+admin.post("/admin/security/risk/preview", async (c) => {
+  const body = await c.req.parseBody();
+  const s = riskSettingsFromForm(body);
+  return riskEnginePage(c, s, { preview: await previewRiskSettings(c.env, s), steps: scenarioFromForm(body), unsaved: true });
+});
+
+admin.post("/admin/security/risk/simulate", async (c) => {
+  const body = await c.req.parseBody();
+  const s = riskSettingsFromForm(body);
+  const steps = scenarioFromForm(body);
+  return riskEnginePage(c, s, { scenario: simulateScenario(s, steps), steps, unsaved: true });
+});
+
+admin.post("/admin/security/risk", async (c) => {
+  const body = await c.req.parseBody();
+  const s = riskSettingsFromForm(body);
+  const lock = await superAdminsLockedOut(c.env, s);
+  if (lock.total > 0 && lock.locked.length === lock.total && body.confirm_lockout !== "1") {
+    return riskEnginePage(c, s, { error: "Not saved: these settings would shut every Super Admin out of the console.", lockout: lock.locked, steps: scenarioFromForm(body), unsaved: true });
+  }
+  const saved = await saveRiskSettings(c.env, s);
+  await audit(consoleCtx(c), "security.risk_settings_changed", "risk-engine", { thresholds: saved.thresholds, half_life_hours: saved.halfLifeHours });
+  c.executionCtx.waitUntil(sweepRisk(c.env).catch(() => undefined));
+  return c.redirect("/admin/security/risk?saved=1", 302);
+});
 
 admin.get("/admin/security/policies", async (c) => {
   const [policies, groups, warning] = await Promise.all([listPolicies(c.env), c.env.DB.prepare("SELECT id, name FROM groups ORDER BY name").all<{ id: number; name: string }>(), adminMfaWarning(c.env)]);

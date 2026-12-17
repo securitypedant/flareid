@@ -155,13 +155,13 @@ describe("admin roles", () => {
     // A Directory Admin (users:write, no cfone) cannot flag or unflag.
     expect((await post(`/admin/users/${patId}/watch`, dora, { reason: "Flagged" })).status).toBe(403);
     expect((await post(`/admin/users/${patId}/unwatch`, dora)).status).toBe(403);
-    expect(await env.DB.prepare("SELECT 1 FROM user_watch WHERE user_id = ?").bind(patId).first()).toBeNull();
+    expect(await env.DB.prepare("SELECT 1 FROM risk_manual WHERE user_id = ?").bind(patId).first()).toBeNull();
 
     // The Super Admin's own button still works.
     const adminId = await idOf("users", "username", "admin");
     const superCookie = (await createSession(env, adminId, ["pwd", "mfa"], new Request(BASE))).setCookie.split(";")[0]!;
     expect((await post(`/admin/users/${patId}/watch`, superCookie, { reason: "Flagged" })).status).toBe(302);
-    expect(await env.DB.prepare("SELECT 1 FROM user_watch WHERE user_id = ?").bind(patId).first()).not.toBeNull();
+    expect(await env.DB.prepare("SELECT 1 FROM risk_manual WHERE user_id = ?").bind(patId).first()).not.toBeNull();
   });
 });
 

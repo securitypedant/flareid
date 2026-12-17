@@ -27,7 +27,8 @@ export const CF_OAUTH_REVOKE = "https://dash.cloudflare.com/oauth2/revoke";
  * What the connection needs, as Cloudflare names the scopes (the client must
  * be allowed every one): Access login methods, SCIM, groups, apps and
  * policies; Zero Trust (Gateway lists, risk scores); the Access organization
- * (team domain); account settings (finding the account); and a refresh token.
+ * (team domain); account settings (finding the account); the risk engine's
+ * sources (intel, Access logs, analytics, Zero Trust PII); and a refresh token.
  */
 export const CF_OAUTH_SCOPES = [
   "access-idp.write",
@@ -39,6 +40,13 @@ export const CF_OAUTH_SCOPES = [
   "teams.read",
   "access-acct.write",
   "account-settings.read",
+  // Risk-engine sources: Cloudflare threat intelligence (IP reputation),
+  // Access authentication logs, Gateway activity through analytics, and the
+  // user identity in Zero Trust logs.
+  "intel.read",
+  "access-audit-log.read",
+  "account-analytics.read",
+  "teams-pii.read",
   "offline_access",
 ];
 

@@ -12,7 +12,7 @@ import { listUserPhones, normalizePhone, setUserPhones, UserPhoneError, type Use
 import { parseIdentifier } from "../lib/identifier.js";
 import { applyInboundPhoto, deleteUserPhoto } from "../lib/photos.js";
 import { parseRule, resolveGroupMemberUserIds, resolveManyGroupMemberUserIds, userMatchesRule } from "../lib/groups.js";
-import { WATCHLIST_GROUP_NAME } from "../lib/cfone.js";
+import { RESERVED_GROUP_NAMES } from "../lib/risk.js";
 import { defaultSchemaId } from "../lib/schemas.js";
 import { deleteUserStatements, revokeAllSessionsForUser, revokeTokensForUser } from "../lib/sessions.js";
 import { SUPER_ADMINS_GROUP } from "../lib/middleware.js";
@@ -685,7 +685,7 @@ async function guardNewName(c: Context<{ Bindings: Env }>, name: string | undefi
   if (name === undefined) return;
   const trimmed = name.trim();
   if ((await adminRoleGroupNames(c.env)).includes(trimmed)) requireAdminFor(c, `Naming a group ${trimmed}`);
-  if (trimmed === WATCHLIST_GROUP_NAME) throw new ScimError(400, `"${trimmed}" is reserved for the system watchlist.`, "invalidValue");
+  if (RESERVED_GROUP_NAMES.includes(trimmed)) throw new ScimError(400, `"${trimmed}" is reserved for the built-in risk groups.`, "invalidValue");
 }
 
 /** Whether any explicit member of the group holds an admin role - statically, or by matching a role-linked group's rule. */
@@ -737,7 +737,7 @@ scimServer.post("/scim/v2/Groups", requireScope("directory:write"), async (c) =>
   if ((await adminRoleGroupNames(c.env)).includes(name)) requireAdminFor(c, `Creating an admin role group`);
   // Reserved for the lazily-created system watchlist: a group created under
   // the name would break ensureWatchlistGroup and borrow its meaning downstream.
-  if (name === WATCHLIST_GROUP_NAME) throw new ScimError(400, `"${name}" is reserved for the system watchlist.`, "invalidValue");
+  if (RESERVED_GROUP_NAMES.includes(name)) throw new ScimError(400, `"${name}" is reserved for the built-in risk groups.`, "invalidValue");
   if (await c.env.DB.prepare("SELECT 1 FROM groups WHERE name = ?").bind(name).first()) throw new ScimError(409, "A group with that displayName already exists.", "uniqueness");
   const row = await c.env.DB.prepare("INSERT INTO groups (name, description, rule) VALUES (?, NULL, '') RETURNING *").bind(name).first<GroupRow>();
   await setMembers(c.env, row!, await memberIds(c, body.members ?? []), []);

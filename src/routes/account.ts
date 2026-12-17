@@ -1,3 +1,4 @@
+import { resolveCredentialRisk } from "../lib/risk.js";
 import { errorPage, safeBackHref } from "../lib/html.js";
 import { grants } from "../lib/permissions.js";
 import { enrolledFactors, FACTOR_SHORT_LABELS, hasSecondFactor, isFactorEnabled, isFactorUsable, secondFactorGate } from "../lib/auth-policy.js";
@@ -1489,6 +1490,8 @@ account.post("/account/password", async (c) => {
   )
     .bind(hash, salt, iterations, new Date().toISOString(), user.id)
     .run();
+  // A new password fixes the credential risk signals and releases a held High.
+  await resolveCredentialRisk(c.env, user.id, "password changed by the person");
 
   // A password change is a compromise response. Every session ends - this
   // one included, because a stolen copy of its cookie value must die with

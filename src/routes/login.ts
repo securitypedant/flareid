@@ -1,7 +1,9 @@
 import { logoutDestination } from "../lib/access-logout.js";
 import { canSignIn } from "../lib/admin-roles.js";
 import { isFactorEnabled, mfaRequiredFor, secondFactorGate, userHasPasskey, isAdministrator, policyForUser } from "../lib/auth-policy.js";
-import { deviceCertVerified, getCfOne, cfOneReady, riskScoreFor, riskAtMost } from "../lib/cfone.js";
+import { deviceCertVerified } from "../lib/cfone.js";
+import { addSignal, assessSignIn, isRiskLevel, noteFailedMfa, noteFailedPassword, riskPolicyFor, RISK_LEVELS, type ApplyOptions } from "../lib/risk.js";
+import { breachCount } from "../lib/breached-passwords.js";
 import { EMAIL_OTP_MINUTES, loginScope, maskEmail, sendEmailOtp, userHasEmailOtp, verifyEmailOtp } from "../lib/email-otp.js";
 import { maskPhone, sendSmsOtp, SMS_OTP_MINUTES, verifySmsOtp } from "../lib/sms-otp.js";
 import { challengeQuestions, KBA_MAX_ANSWER, userHasSecurityQuestions, verifyAnswers } from "../lib/security-questions.js";
@@ -183,6 +185,11 @@ export type LoginFlowOutcome =
   | { type: "redirect"; to: string; responseMode?: string }
   | { type: "saml-post"; acsUrl: string; samlResponse: string; relayState: string | null };
 
+/** Lets the risk engine's Cloudflare list sync finish after the response. */
+function riskDefer(c: { executionCtx: { waitUntil(p: Promise<unknown>): void }; req: { raw: Request } }): ApplyOptions {
+  return { defer: (p) => c.executionCtx.waitUntil(p), request: c.req.raw };
+}
+
 export async function completeLoginFlow(
   env: Env,
   flow: LoginFlow,
@@ -203,16 +210,23 @@ export async function completeLoginFlow(
     await logAudit(env, null, "login.denied_device_cert", policy.name, { user_id: userId }, request);
     return { outcome: { type: "redirect", to: "/login?denied=device" }, setCookies: clearSessionCookies() };
   }
+  // The risk engine sees every sign-in before a session exists (lib/risk.ts):
+  // its signals can raise the level, and the level can stop the sign-in.
+  const assessed = await assessSignIn(env, userId, request, { request });
+  const { level, policy: riskPolicy } = await riskPolicyFor(env, userId);
+  if (riskPolicy?.signIn === "block") {
+    const upn = (await getUserById(env, userId))?.upn ?? String(userId);
+    await logAudit(env, { id: userId, upn }, "login.denied_user_risk", upn, { level, score: assessed?.score ?? null }, request);
+    return { outcome: { type: "redirect", to: "/login?denied=risk" }, setCookies: clearSessionCookies() };
+  }
+  // A policy's risk cap reads FlareID's level, which includes Cloudflare's
+  // Zero Trust level when that signal is on ("info" is below every level).
   if (policy?.max_risk) {
-    const config = await getCfOne(env);
-    if (cfOneReady(config)) {
-      const userRow = await getUserById(env, userId);
-      const score = userRow?.upn ? await riskScoreFor(env, config!, userRow.upn) : null;
-      // Unknown score passes - a broken integration must not be an outage.
-      if (score && !riskAtMost(score.level, policy.max_risk)) {
-        await logAudit(env, { id: userId, upn: userRow!.upn }, "login.denied_risk", policy.name, { level: score.level, max: policy.max_risk }, request);
-        return { outcome: { type: "redirect", to: "/login?denied=risk" }, setCookies: clearSessionCookies() };
-      }
+    const cap = policy.max_risk === "info" ? "none" : policy.max_risk;
+    if (isRiskLevel(cap) && RISK_LEVELS.indexOf(level) > RISK_LEVELS.indexOf(cap)) {
+      const upn = (await getUserById(env, userId))?.upn ?? String(userId);
+      await logAudit(env, { id: userId, upn }, "login.denied_risk", policy.name, { level, max: policy.max_risk }, request);
+      return { outcome: { type: "redirect", to: "/login?denied=risk" }, setCookies: clearSessionCookies() };
     }
   }
 
@@ -329,14 +343,10 @@ login.post("/login", async (c) => {
     // admin see a real user failing because their local part collides, while
     // the sign-in form shows the same generic failure as a wrong password.
     await logAudit(c.env, null, "login.failed", user ? user.upn : upn.trim().toLowerCase(), { ip, ...(resolution.ambiguous ? { reason: "ambiguous_identifier" } : {}) }, c.req.raw);
-    // A burst of failed sign-ins against one account lands it on the risk
-    // watchlist for 24h; the flag feeds SCIM group sync and CF One lists.
-    // Counted in rate_limits, not audit_log - the audit scan grew with the
-    // same attacker-supplied rows it was measuring.
-    if (user && (await recordRateAttempt(c.env, `login:fails:${user.upn}`, 9, 60))) {
-      const { flagUser } = await import("../lib/cfone.js");
-      await flagUser(c.env, user.id, "10+ failed sign-in attempts in the last hour", "auto:fails", 24);
-    }
+    // Failed passwords are a risk signal (a burst, or a slow build-up) and feed
+    // the per-IP spraying check - lib/risk.ts. Counted in rate_limits, not by
+    // scanning audit_log rows an attacker can add to.
+    if (user) await noteFailedPassword(c.env, user.id, ip, riskDefer(c));
     return sendLoginForm(c, flowId, appearance, fieldMsg("login.error.credentials"));
   }
 
@@ -350,6 +360,21 @@ login.post("/login", async (c) => {
     return sendLoginForm(c, flowId, appearance, msg("login.error.setupIncomplete"));
   }
 
+  // The risk engine looks at this sign-in now, while the password is in hand
+  // (the breached-password check) and before the second step is decided: a
+  // level can block the sign-in or ask for a second factor every time.
+  if ((await import("../lib/risk.js").then((m) => m.getRiskSettings(c.env))).signals.breached_password.enabled) {
+    const breaches = await breachCount(password);
+    if (breaches) await addSignal(c.env, user.id, "breached_password", { ip, detail: `The password used appears in ${breaches} known breaches`, dedupeMinutes: 24 * 60 });
+  }
+  await assessSignIn(c.env, user.id, c.req.raw, riskDefer(c));
+  const { level: riskLevel, policy: riskPolicy } = await riskPolicyFor(c.env, user.id);
+  if (riskPolicy?.signIn === "block") {
+    await logAudit(c.env, user, "login.denied_user_risk", user.upn, { level: riskLevel }, c.req.raw);
+    return sendLoginForm(c, flowId, appearance, msg("login.error.risk"));
+  }
+  const riskWantsStep = riskPolicy?.signIn === "mfa";
+
   // Second step: the authenticator app when enrolled (unless this device is
   // remembered); otherwise email codes or security questions when enrolled;
   // otherwise a passkey when the user's policy needs a second factor.
@@ -361,9 +386,11 @@ login.post("/login", async (c) => {
   const target = flow.kind === "oidc" ? await getClientByClientId(c.env, flow.request.clientId) : flow.kind === "saml" ? await getSpById(c.env, flow.request.spId) : null;
   const targetPolicy = target ? await appPolicy(c.env, target.policy_id) : null;
   const appWantsStep = (target ? appRequiresMfa(target, targetPolicy) : false) && (totp || passkey || backupCodes || emailOtp || smsOtp || securityQuestions);
+  // A risk level that asks for a second factor every time skips the
+  // remembered-device shortcut too.
   const needsStep = totp
-    ? appWantsStep || !(await isDeviceTrusted(c.env, c.req.raw, user.id))
-    : backupCodes || emailOtp || smsOtp || securityQuestions || appWantsStep || (passkey && (await mfaRequiredFor(c.env, user.id)));
+    ? appWantsStep || riskWantsStep || !(await isDeviceTrusted(c.env, c.req.raw, user.id))
+    : backupCodes || emailOtp || smsOtp || securityQuestions || appWantsStep || (passkey && (riskWantsStep || (await mfaRequiredFor(c.env, user.id))));
   if (needsStep) {
     const mfaId = await storePendingMfa(c.env, user.id, flowId, appearance.locale);
     // Identified now: the second step wears the person's brand (in the same language).
@@ -459,6 +486,7 @@ login.post("/login/mfa/passkey", async (c) => {
   const passkeyAllowed = user !== null && (await isFactorEnabled(c.env, "passkey"));
   if (!user || user.status !== "active" || !passkeyAllowed || provedUser !== pending.userId) {
     await logAudit(c.env, null, "login.mfa_failed", user?.upn, { method: "passkey" }, c.req.raw);
+    if (user) await noteFailedMfa(c.env, user.id, getClientIp(c.req.raw), riskDefer(c));
     const factors = user ? await secondStepFactors(c.env, user) : { totp: false, passkey: true };
     return c.html(mfaForm(mfaId, appearance, msg("mfa.error.passkey"), { ...factors, passkey: true }));
   }
@@ -514,6 +542,7 @@ login.post("/login/mfa", async (c) => {
     const validBackupCode = factors.backupCodes && (await verifyAndConsumeBackupCode(c.env, user.id, code));
     if (!validBackupCode) {
       await logAudit(c.env, null, "login.mfa_failed", user.upn, { ip }, c.req.raw);
+      await noteFailedMfa(c.env, user.id, getClientIp(c.req.raw), riskDefer(c));
       return c.html(mfaForm(mfaId, appearance, fieldMsg("mfa.error.incorrectCode"), { ...(await secondStepFactors(c.env, user)), totp: true }));
     }
     amr = ["pwd", "mfa", "backup_code"];
@@ -574,6 +603,7 @@ login.post("/login/mfa/backup-code", async (c) => {
 
   if (!(await verifyAndConsumeBackupCode(c.env, user.id, code))) {
     await logAudit(c.env, null, "login.mfa_failed", user.upn, { ip }, c.req.raw);
+    await noteFailedMfa(c.env, user.id, getClientIp(c.req.raw), riskDefer(c));
     return c.html(mfaForm(mfaId, appearance, fieldMsg("mfa.error.incorrectCode"), factors));
   }
 
@@ -659,6 +689,7 @@ login.post("/login/mfa/email", async (c) => {
   const result = await verifyEmailOtp(c.env, loginScope(mfaId), user.id, "login", code);
   if (result !== "ok") {
     await logAudit(c.env, null, "login.mfa_failed", user.upn, { ip, method: "email_otp", reason: result }, c.req.raw);
+    await noteFailedMfa(c.env, user.id, getClientIp(c.req.raw), riskDefer(c));
     const message = result === "wrong" ? fieldMsg("mfa.error.incorrectCode") : result === "locked" ? msg("mfa.error.codeLocked") : msg("mfa.error.codeExpired");
     return c.html(mfaForm(mfaId, appearance, message, factors, { sent: result === "wrong", minutes: EMAIL_OTP_MINUTES }));
   }
@@ -731,6 +762,7 @@ login.post("/login/mfa/sms", async (c) => {
   const result = await verifySmsOtp(c.env, loginScope(mfaId), user.id, "login", code);
   if (result !== "ok") {
     await logAudit(c.env, null, "login.mfa_failed", user.upn, { ip, method: "sms_otp", reason: result }, c.req.raw);
+    await noteFailedMfa(c.env, user.id, getClientIp(c.req.raw), riskDefer(c));
     const message = result === "wrong" ? fieldMsg("mfa.error.incorrectCode") : result === "locked" ? msg("mfa.error.codeLocked") : msg("mfa.error.codeExpired");
     return c.html(mfaForm(mfaId, appearance, message, factors, { sent: result === "wrong", minutes: SMS_OTP_MINUTES, channel: "sms" }));
   }
@@ -809,6 +841,7 @@ login.post("/login/mfa/questions", async (c) => {
   if (result !== "ok") {
     // Which question was wrong is not said, and the answers are never logged.
     await logAudit(c.env, null, "login.mfa_failed", user.upn, { ip, method: "security_questions", reason: result }, c.req.raw);
+    await noteFailedMfa(c.env, user.id, getClientIp(c.req.raw), riskDefer(c));
     return c.html(mfaForm(mfaId, appearance, fieldMsg("mfa.error.kbaWrong"), factors, undefined, { questions }));
   }
 

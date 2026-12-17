@@ -33,7 +33,7 @@ Managers can add and remove members and answer membership requests from **My acc
 ## Built-in groups
 
 - **Super Admins**: full control of the admin console. Membership is always set by hand.
-- **Risk watchlist**: people flagged as risky. Maintained automatically. See [Cloudflare One](cloudflare-one.md#risk-watchlist).
+- **User Risk: High**, **User Risk: Medium** and **User Risk: Low**: people the [risk engine](risk.md) rates at each level. Maintained automatically.
 
 ## Bulk actions
 

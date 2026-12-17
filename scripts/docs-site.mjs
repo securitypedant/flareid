@@ -34,9 +34,23 @@ const slugify = (s) =>
     .replace(/\s+/g, "-");
 const urlFor = (slug) => (slug === "index" ? "/docs" : `/docs/${slug}`);
 
+/** The most recent releases from CHANGELOG.md as a docs page: version headings, repo links pointed at GitHub. */
+async function changelogPage() {
+  const raw = await readFile(join(siteDir, "..", "..", "CHANGELOG.md"), "utf8");
+  const releases = raw.split(/^(?=## \[)/m).slice(1, 31);
+  const body = releases
+    .map((r) => r.replace(/^## \[([^\]]+)\] - (\S+)/, "## $1 ($2)"))
+    .join("")
+    .replace(/\]\((?!https?:|#|\/)([^)]+)\)/g, "](https://github.com/securitypedant/flareid/blob/main/$1)");
+  return `# Changelog\n\nThe latest FlareID releases, newest first. Every release, and the full notes, are on [GitHub](https://github.com/securitypedant/flareid/releases).\n\n${body}`;
+}
+
 const nav = JSON.parse(await readFile(join(siteDir, "nav.json"), "utf8"));
 const slugs = nav.flatMap((s) => s.pages);
-const files = (await readdir(siteDir)).filter((f) => f.endsWith(".md")).map((f) => f.slice(0, -3));
+// "changelog" is generated from the repo's CHANGELOG.md, not kept in docs/site,
+// so the What's new page can never drift from the release notes.
+const GENERATED = { changelog: changelogPage };
+const files = [...(await readdir(siteDir)).filter((f) => f.endsWith(".md")).map((f) => f.slice(0, -3)), ...Object.keys(GENERATED)];
 const errors = [];
 for (const f of files) if (!slugs.includes(f)) errors.push(`docs/site/${f}.md is not listed in nav.json`);
 for (const s of slugs) if (!files.includes(s)) errors.push(`nav.json lists "${s}" but docs/site/${s}.md does not exist`);
@@ -47,7 +61,7 @@ const pages = {};
 const pendingLinks = [];
 
 for (const slug of slugs) {
-  const source = await readFile(join(siteDir, `${slug}.md`), "utf8");
+  const source = GENERATED[slug] ? await GENERATED[slug]() : await readFile(join(siteDir, `${slug}.md`), "utf8");
   const headings = [];
   const ids = new Set();
   let title = "";

@@ -218,6 +218,9 @@ async function personActorFor(env: Env, token: string): Promise<ApiActor | null>
     .first<{ user_id: number; scope: string; expires_at: string; client_id: string; upn: string; status: string; client_name: string | null }>();
   if (!row || new Date(row.expires_at).getTime() <= Date.now() || row.status !== "active") return null;
   if (!row.scope.split(/\s+/).includes("account")) return null;
+  // A risk level can switch personal tokens off (lib/risk.ts levels policy).
+  const { riskPolicyFor } = await import("./risk.js");
+  if ((await riskPolicyFor(env, row.user_id)).policy?.personalTokens === false) return null;
   return { kind: "person", label: `${row.upn} (self-service via ${row.client_name ?? row.client_id})`, scopes: ["self" as ApiScope], userId: row.user_id };
 }
 

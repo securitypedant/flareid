@@ -22,7 +22,8 @@ export const STEP_UP_WINDOW_MINUTES = 10;
  * `2e0`, padded ids) inside the gate while the route's Number() coercion
  * still resolves them to a real id.
  */
-const OPEN: RegExp[] = [/^\/admin\/reauth(\/|$)/];
+// Read-only POSTs (the risk engine's preview and scenario tester change nothing).
+const OPEN: RegExp[] = [/^\/admin\/reauth(\/|$)/, /^\/admin\/security\/risk\/(preview|simulate)$/];
 
 export function isSensitive(method: string, path: string): boolean {
   return method === "POST" && /^\/admin(\/|$)/.test(path) && !OPEN.some((r) => r.test(path));

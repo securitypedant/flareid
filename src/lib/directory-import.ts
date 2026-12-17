@@ -11,7 +11,7 @@ import { SUPER_ADMINS_GROUP } from "./middleware.js";
 import { adminRoleGroupIds, adminRoleGroupNames, grantsAdminRoleGroup } from "./admin-roles.js";
 import { findSchema, getSchemaAttributes, splitUserAttributes, parseCustomAttributes, defaultSchemaId, userEditableAttributeNames } from "./schemas.js";
 import { isExprCondition, parseRule, userMatchesRule, type GroupRule } from "./groups.js";
-import { WATCHLIST_GROUP_NAME } from "./cfone.js";
+import { RESERVED_GROUP_NAMES } from "./risk.js";
 import { deleteUserStatements, revokeAllSessionsForUser, revokeTokensForUser } from "./sessions.js";
 import { deleteGroupScim, deleteUserScim, isScimConfigured, pushUser, syncGroupsAllTargets, scimDeprovisionStatementsForMany, drainScimDeprovisionQueue } from "./scim-client.js";
 import { setUserEmails, UserEmailError } from "./user-emails.js";
@@ -443,8 +443,8 @@ export async function importDirectory(env: Env, bundle: DirectoryBundle, opts: I
         // A name a lazily-created system group will claim: squatting it would
         // break that creation and borrow its meaning downstream, so it is
         // reserved on ordinary rows too.
-        if (name === WATCHLIST_GROUP_NAME) {
-          result.errors.push({ group: name, message: `"${name}" is reserved for the system watchlist.` });
+        if (RESERVED_GROUP_NAMES.includes(name)) {
+          result.errors.push({ group: name, message: `"${name}" is reserved for the built-in risk groups.` });
           continue;
         }
         const inserted = await env.DB.prepare("INSERT INTO groups (name, description, rule) VALUES (?, ?, ?) RETURNING id")

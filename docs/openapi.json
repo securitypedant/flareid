@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "FlareID provisioning API",
-    "version": "4.24.1",
+    "version": "4.25.0",
     "description": "Everything the admin console does, without a browser. JSON in, JSON out; every mutation is audited against the token that made it. Each operation's `x-permission` names the permission it needs (see Permissions in docs/api.md): `<area>:read` or `<area>:write`, where write implies read, and `*` (an `admin` key) grants everything. The original scopes (`directory:read`, `directory:write`, `clients:write`, `settings:write`, `admin`) are shorthand for sets of permissions and keep working.",
     "license": {
       "name": "Apache-2.0",
@@ -74,7 +74,7 @@
     },
     {
       "name": "Cloudflare One",
-      "description": "The Cloudflare One (Zero Trust) connection, gateway-list sync and the risk watchlist."
+      "description": "The Cloudflare One (Zero Trust) connection, gateway-list sync, the Access sign-in setup and the High risk list."
     },
     {
       "name": "Signals",
@@ -107,6 +107,10 @@
     {
       "name": "Security",
       "description": "Password, session, rate-limit and audit settings; authentication policies and factors."
+    },
+    {
+      "name": "Risk",
+      "description": "The user risk engine: signals with points that decay, levels (Low, Medium, High) that decide what a person may do and feed the User Risk groups and Cloudflare lists, and each person's risk and history."
     },
     {
       "name": "Roles",
@@ -2445,6 +2449,144 @@
           "grant_hint",
           "requestable",
           "synced_at"
+        ]
+      },
+      "RiskSettings": {
+        "type": "object",
+        "additionalProperties": {},
+        "description": "The engine's settings document: halfLifeHours, thresholds {low, medium, high}, holdHigh, retentionDays, hostingAsns, cfMap, signals {key: {enabled, points, sticky, floor, ...parameters}}, levels {low|medium|high: {signIn, revokeSessions, requestAccess, console, personalTokens}}. Omitted fields keep their current value."
+      },
+      "UserRisk": {
+        "type": "object",
+        "properties": {
+          "level": {
+            "type": "string",
+            "enum": [
+              "none",
+              "low",
+              "medium",
+              "high"
+            ]
+          },
+          "score": {
+            "type": "number"
+          },
+          "held": {
+            "type": "boolean",
+            "description": "High is being held: points fading away will not lower it until it is cleared or the cause is fixed."
+          },
+          "grace_until": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "updated_at": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "reasons": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "signal": {
+                  "type": "string"
+                },
+                "label": {
+                  "type": "string"
+                },
+                "points": {
+                  "type": "number"
+                },
+                "sticky": {
+                  "type": "boolean"
+                },
+                "floor": {
+                  "type": "string",
+                  "enum": [
+                    "none",
+                    "low",
+                    "medium",
+                    "high"
+                  ]
+                },
+                "detail": {
+                  "type": "string"
+                },
+                "at": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "signal",
+                "label",
+                "points",
+                "sticky",
+                "floor",
+                "detail",
+                "at"
+              ]
+            }
+          },
+          "manual": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "properties": {
+              "mode": {
+                "type": "string",
+                "enum": [
+                  "floor",
+                  "pin"
+                ]
+              },
+              "level": {
+                "type": "string",
+                "enum": [
+                  "none",
+                  "low",
+                  "medium",
+                  "high"
+                ]
+              },
+              "reason": {
+                "type": "string"
+              },
+              "set_by": {
+                "type": "string"
+              },
+              "set_at": {
+                "type": "string"
+              },
+              "expires_at": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "mode",
+              "level",
+              "reason",
+              "set_by",
+              "set_at",
+              "expires_at"
+            ]
+          }
+        },
+        "required": [
+          "level",
+          "score",
+          "held",
+          "grace_until",
+          "updated_at",
+          "reasons",
+          "manual"
         ]
       },
       "SsfStream": {
@@ -17116,7 +17258,7 @@
           "Cloudflare One"
         ],
         "summary": "Configure the Cloudflare One connection",
-        "description": "An empty `api_token` keeps the stored one; `lists` names the reusable-list syncs to run (watchlist, deprovisioned, managed-domains, auth-fail-ips). Clearing `account_id` disconnects and stops the Access-JWT check.",
+        "description": "An empty `api_token` keeps the stored one; `lists` names the reusable-list syncs to run (risk-high, risk-medium, risk-low, deprovisioned, managed-domains, auth-fail-ips). Clearing `account_id` disconnects and stops the Access-JWT check.",
         "security": [
           {
             "bearer": []
@@ -17152,12 +17294,16 @@
                     "items": {
                       "type": "string",
                       "enum": [
-                        "watchlist",
+                        "risk-high",
+                        "risk-medium",
+                        "risk-low",
                         "deprovisioned",
                         "managed-domains",
-                        "auth-fail-ips"
+                        "auth-fail-ips",
+                        "watchlist"
                       ]
-                    }
+                    },
+                    "description": "List syncs to run. `watchlist` (the old single list) still works and means the three risk lists."
                   },
                   "apps_sync_hours": {
                     "type": "number",
@@ -17253,12 +17399,16 @@
                     "items": {
                       "type": "string",
                       "enum": [
-                        "watchlist",
+                        "risk-high",
+                        "risk-medium",
+                        "risk-low",
                         "deprovisioned",
                         "managed-domains",
-                        "auth-fail-ips"
+                        "auth-fail-ips",
+                        "watchlist"
                       ]
-                    }
+                    },
+                    "description": "List syncs to run. `watchlist` (the old single list) still works and means the three risk lists."
                   },
                   "apps_sync_hours": {
                     "type": "number"
@@ -18147,6 +18297,1173 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/CloudflareAccessApp"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request (`invalid_request`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing, unknown, revoked or expired token.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The token lacks the permission, or the action needs `*` (admin) because it touches an administrator.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such object.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/security/risk": {
+      "get": {
+        "tags": [
+          "Risk"
+        ],
+        "summary": "Read the risk engine's settings",
+        "description": "The settings document, plus the catalogue of signals (what each measures, its source and its parameters).",
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-permission": "security:read",
+        "responses": {
+          "200": {
+            "description": "Success.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "settings": {
+                      "$ref": "#/components/schemas/RiskSettings"
+                    },
+                    "signals": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "key": {
+                            "type": "string"
+                          },
+                          "label": {
+                            "type": "string"
+                          },
+                          "description": {
+                            "type": "string"
+                          },
+                          "source": {
+                            "type": "string"
+                          },
+                          "params": {
+                            "type": "array",
+                            "items": {
+                              "type": "object",
+                              "properties": {
+                                "key": {
+                                  "type": "string"
+                                },
+                                "label": {
+                                  "type": "string"
+                                },
+                                "min": {
+                                  "type": "number"
+                                },
+                                "max": {
+                                  "type": "number"
+                                }
+                              },
+                              "required": [
+                                "key",
+                                "label",
+                                "min",
+                                "max"
+                              ]
+                            }
+                          }
+                        },
+                        "required": [
+                          "key",
+                          "label",
+                          "description",
+                          "source",
+                          "params"
+                        ]
+                      }
+                    }
+                  },
+                  "required": [
+                    "settings",
+                    "signals"
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request (`invalid_request`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing, unknown, revoked or expired token.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The token lacks the permission, or the action needs `*` (admin) because it touches an administrator.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "Risk"
+        ],
+        "summary": "Change the risk engine's settings",
+        "description": "Merged over the current settings, then everyone with live risk is recalculated. Refused with 409 when the new settings would shut every Super Admin out of the console (their current level blocks sign-in or the console) unless `confirm_lockout` is true - recovery would then need the break-glass reset.",
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-permission": "security:write",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "settings": {
+                    "$ref": "#/components/schemas/RiskSettings"
+                  },
+                  "confirm_lockout": {
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "settings"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Success.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "ok": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    },
+                    "settings": {
+                      "$ref": "#/components/schemas/RiskSettings"
+                    }
+                  },
+                  "required": [
+                    "ok",
+                    "settings"
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request (`invalid_request`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing, unknown, revoked or expired token.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The token lacks the permission, or the action needs `*` (admin) because it touches an administrator.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflicts with existing state.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/security/risk/preview": {
+      "post": {
+        "tags": [
+          "Risk"
+        ],
+        "summary": "Preview risk settings",
+        "description": "How many people each level would hold under these settings (merged over the current ones), against how many it holds now, and who would move. Nothing is saved.",
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-permission": "security:read",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "settings": {
+                    "$ref": "#/components/schemas/RiskSettings"
+                  }
+                },
+                "required": [
+                  "settings"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Success.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "counts": {
+                      "type": "object",
+                      "additionalProperties": {
+                        "type": "number"
+                      }
+                    },
+                    "current": {
+                      "type": "object",
+                      "additionalProperties": {
+                        "type": "number"
+                      }
+                    },
+                    "changes": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "upn": {
+                            "type": "string"
+                          },
+                          "from": {
+                            "type": "string",
+                            "enum": [
+                              "none",
+                              "low",
+                              "medium",
+                              "high"
+                            ]
+                          },
+                          "to": {
+                            "type": "string",
+                            "enum": [
+                              "none",
+                              "low",
+                              "medium",
+                              "high"
+                            ]
+                          }
+                        },
+                        "required": [
+                          "upn",
+                          "from",
+                          "to"
+                        ]
+                      }
+                    }
+                  },
+                  "required": [
+                    "counts",
+                    "current",
+                    "changes"
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request (`invalid_request`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing, unknown, revoked or expired token.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The token lacks the permission, or the action needs `*` (admin) because it touches an administrator.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/security/risk/simulate": {
+      "post": {
+        "tags": [
+          "Risk"
+        ],
+        "summary": "Test a pattern against the risk settings",
+        "description": "The scenario tester: a list of signals (each `hoursAgo` before now) scored under the current settings, or `settings` merged over them. Returns the score, level and reasons now, and how they fade over the next 48 hours.",
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-permission": "security:read",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "settings": {
+                    "$ref": "#/components/schemas/RiskSettings"
+                  },
+                  "steps": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "signal": {
+                          "type": "string"
+                        },
+                        "hours_ago": {
+                          "type": "number",
+                          "minimum": 0,
+                          "maximum": 2160
+                        }
+                      },
+                      "required": [
+                        "signal"
+                      ]
+                    }
+                  }
+                },
+                "required": [
+                  "steps"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Success.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "now": {
+                      "type": "object",
+                      "properties": {
+                        "score": {
+                          "type": "number"
+                        },
+                        "level": {
+                          "type": "string",
+                          "enum": [
+                            "none",
+                            "low",
+                            "medium",
+                            "high"
+                          ]
+                        },
+                        "reasons": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "signal": {
+                                "type": "string"
+                              },
+                              "label": {
+                                "type": "string"
+                              },
+                              "points": {
+                                "type": "number"
+                              },
+                              "sticky": {
+                                "type": "boolean"
+                              },
+                              "floor": {
+                                "type": "string",
+                                "enum": [
+                                  "none",
+                                  "low",
+                                  "medium",
+                                  "high"
+                                ]
+                              },
+                              "detail": {
+                                "type": "string"
+                              },
+                              "at": {
+                                "type": "string"
+                              }
+                            },
+                            "required": [
+                              "signal",
+                              "label",
+                              "points",
+                              "sticky",
+                              "floor",
+                              "detail",
+                              "at"
+                            ]
+                          }
+                        }
+                      },
+                      "required": [
+                        "score",
+                        "level",
+                        "reasons"
+                      ]
+                    },
+                    "timeline": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "hours": {
+                            "type": "number"
+                          },
+                          "score": {
+                            "type": "number"
+                          },
+                          "level": {
+                            "type": "string",
+                            "enum": [
+                              "none",
+                              "low",
+                              "medium",
+                              "high"
+                            ]
+                          }
+                        },
+                        "required": [
+                          "hours",
+                          "score",
+                          "level"
+                        ]
+                      }
+                    }
+                  },
+                  "required": [
+                    "now",
+                    "timeline"
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request (`invalid_request`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing, unknown, revoked or expired token.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The token lacks the permission, or the action needs `*` (admin) because it touches an administrator.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/security/risk/users": {
+      "get": {
+        "tags": [
+          "Risk"
+        ],
+        "summary": "List people at risk",
+        "description": "Everyone the engine rates Low or above, highest first, with their top reasons and any manual setting (`floor:high`, `pin:low`...).",
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-permission": "users:read",
+        "responses": {
+          "200": {
+            "description": "Success.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "users": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "user_id": {
+                            "type": "number"
+                          },
+                          "upn": {
+                            "type": "string"
+                          },
+                          "display_name": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "level": {
+                            "type": "string",
+                            "enum": [
+                              "none",
+                              "low",
+                              "medium",
+                              "high"
+                            ]
+                          },
+                          "score": {
+                            "type": "number"
+                          },
+                          "reasons": {
+                            "type": "array",
+                            "items": {
+                              "type": "object",
+                              "properties": {
+                                "signal": {
+                                  "type": "string"
+                                },
+                                "label": {
+                                  "type": "string"
+                                },
+                                "points": {
+                                  "type": "number"
+                                },
+                                "sticky": {
+                                  "type": "boolean"
+                                },
+                                "floor": {
+                                  "type": "string",
+                                  "enum": [
+                                    "none",
+                                    "low",
+                                    "medium",
+                                    "high"
+                                  ]
+                                },
+                                "detail": {
+                                  "type": "string"
+                                },
+                                "at": {
+                                  "type": "string"
+                                }
+                              },
+                              "required": [
+                                "signal",
+                                "label",
+                                "points",
+                                "sticky",
+                                "floor",
+                                "detail",
+                                "at"
+                              ]
+                            }
+                          },
+                          "updated_at": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "manual": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          }
+                        },
+                        "required": [
+                          "user_id",
+                          "upn",
+                          "display_name",
+                          "level",
+                          "score",
+                          "reasons",
+                          "updated_at",
+                          "manual"
+                        ]
+                      }
+                    }
+                  },
+                  "required": [
+                    "users"
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request (`invalid_request`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing, unknown, revoked or expired token.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The token lacks the permission, or the action needs `*` (admin) because it touches an administrator.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/users/{username}/risk": {
+      "get": {
+        "tags": [
+          "Risk"
+        ],
+        "summary": "Read a person's risk",
+        "description": "Their level and score, the reasons behind it, whether High is being held, any manual setting and any break-glass grace period.",
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-permission": "users:read",
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "description": "The username (the UPN's local part, unique across every domain)."
+            },
+            "required": true,
+            "description": "The username (the UPN's local part, unique across every domain).",
+            "name": "username",
+            "in": "path"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UserRisk"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request (`invalid_request`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing, unknown, revoked or expired token.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The token lacks the permission, or the action needs `*` (admin) because it touches an administrator.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such object.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "Risk"
+        ],
+        "summary": "Set a person's risk by hand",
+        "description": "`floor`: at least this level, signals can still raise it. `pin`: exactly this level, the engine's result ignored (a known test account, or holding someone at High during an investigation). Optional `expires_at`. Not on your own account. Audited, and kept in the person's risk history.",
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-permission": "security:write",
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "description": "The username (the UPN's local part, unique across every domain)."
+            },
+            "required": true,
+            "description": "The username (the UPN's local part, unique across every domain).",
+            "name": "username",
+            "in": "path"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "mode": {
+                    "type": "string",
+                    "enum": [
+                      "floor",
+                      "pin"
+                    ]
+                  },
+                  "level": {
+                    "type": "string",
+                    "enum": [
+                      "none",
+                      "low",
+                      "medium",
+                      "high"
+                    ]
+                  },
+                  "reason": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "expires_at": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  }
+                },
+                "required": [
+                  "mode",
+                  "level",
+                  "reason"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Success.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UserRisk"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request (`invalid_request`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing, unknown, revoked or expired token.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The token lacks the permission, or the action needs `*` (admin) because it touches an administrator.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such object.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "Risk"
+        ],
+        "summary": "Remove a manual risk setting",
+        "description": "Removes the floor or pin; the signals and any held High stay. Not on your own account.",
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-permission": "security:write",
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "description": "The username (the UPN's local part, unique across every domain)."
+            },
+            "required": true,
+            "description": "The username (the UPN's local part, unique across every domain).",
+            "name": "username",
+            "in": "path"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UserRisk"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request (`invalid_request`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing, unknown, revoked or expired token.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The token lacks the permission, or the action needs `*` (admin) because it touches an administrator.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such object.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/users/{username}/risk/history": {
+      "get": {
+        "tags": [
+          "Risk"
+        ],
+        "summary": "A person's risk history",
+        "description": "Newest first: every signal that fired (points, sticky, floor, when and by what it was resolved) and every change of level (what caused it and who).",
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-permission": "users:read",
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "description": "The username (the UPN's local part, unique across every domain)."
+            },
+            "required": true,
+            "description": "The username (the UPN's local part, unique across every domain).",
+            "name": "username",
+            "in": "path"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "history": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "additionalProperties": {}
+                      }
+                    }
+                  },
+                  "required": [
+                    "history"
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request (`invalid_request`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing, unknown, revoked or expired token.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The token lacks the permission, or the action needs `*` (admin) because it touches an administrator.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such object.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/users/{username}/risk/clear": {
+      "post": {
+        "tags": [
+          "Risk"
+        ],
+        "summary": "Clear a person's risk",
+        "description": "After a review: resolves every live signal, removes any manual setting and releases a held High. Not on your own account. Audited with the reason.",
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-permission": "security:write",
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "description": "The username (the UPN's local part, unique across every domain)."
+            },
+            "required": true,
+            "description": "The username (the UPN's local part, unique across every domain).",
+            "name": "username",
+            "in": "path"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "reason": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                },
+                "required": [
+                  "reason"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Success.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UserRisk"
                 }
               }
             }
@@ -22506,7 +23823,7 @@
           "Recovery"
         ],
         "summary": "Re-mint a Super Admin (break-glass)",
-        "description": "Only the BOOTSTRAP_TOKEN secret is accepted, before or after setup. Loudly audited.",
+        "description": "Only the BOOTSTRAP_TOKEN secret is accepted, before or after setup. Loudly audited. Also the recovery when the risk engine has shut every Super Admin out: the account's risk is cleared and it gets a grace period (`risk_grace_minutes`, default 60) in which no risk level blocks it.",
         "security": [
           {
             "bearer": []
@@ -22525,6 +23842,11 @@
                   },
                   "password": {
                     "type": "string"
+                  },
+                  "risk_grace_minutes": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 1440
                   }
                 },
                 "required": [

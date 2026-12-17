@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { SELF, env } from "cloudflare:test";
 import { apiCall, BASE, bootstrapInstance, resetDatabase } from "./helpers.js";
 import { createSession } from "../src/lib/sessions.js";
-import { cfOneClearCaches, deviceCertVerified, flagUser, getCfOne, riskAtMost, saveCfOne, sweepWatchlist, syncLists, unflagUser, watchlist, watchlistGroup, watchedUser } from "../src/lib/cfone.js";
+import { cfOneClearCaches, deviceCertVerified, flagUser, getCfOne, riskAtMost, saveCfOne, sweepWatchlist, syncLists, unflagUser, watchlist, watchedUser } from "../src/lib/cfone.js";
 import { generateKeyPair, exportJWK, SignJWT } from "jose";
 
 beforeEach(async () => {
@@ -108,8 +108,12 @@ describe("risk-score cap", () => {
       if (url.pathname.includes("zt_risk_scoring")) return Response.json({ success: true, result: { risk_level: "high", events: [] } });
       return Response.json({ success: true, result: {} });
     });
+    // Cloudflare's High feeds the risk engine (at least High), and High is
+    // blocked from signing in by default - refused at the password step.
     const denied = await postLogin("ada@horizon.test");
-    expect(denied.headers.get("Location")).toBe("/login?denied=risk");
+    expect(denied.headers.get("Location")).toBeNull();
+    expect(await denied.text()).toContain("risk");
+    expect((await env.DB.prepare("SELECT risk_level FROM users WHERE username = 'ada'").first<{ risk_level: string }>())?.risk_level).toBe("high");
 
     // An API outage must not become a sign-in outage (a second user, so the
     // 5-minute risk cache for ada's email does not answer for this leg).
@@ -120,59 +124,40 @@ describe("risk-score cap", () => {
   });
 });
 
-describe("risk watchlist", () => {
-  it("flags create the system group, follow TTLs, and sweep on expiry", async () => {
+describe("risk watchlist (now the risk engine)", () => {
+  it("a flag sets someone at least High - in the User Risk: High group - and unflagging removes it", async () => {
     const { apiKey } = await bootstrapInstance({ domain: "horizon.test" });
     const uid = await seedUser(apiKey, "ada");
 
     await flagUser(env, uid, "Suspicious travel", "manual");
-    const group = await watchlistGroup(env);
-    expect(group).toBeTruthy();
-    expect(group!.system).toBe("watchlist");
+    const group = await env.DB.prepare("SELECT * FROM groups WHERE system = 'risk:high'").first<{ id: number; name: string }>();
+    expect(group?.name).toBe("User Risk: High");
     expect(await memberOf(group!.id, uid)).toBeTruthy();
     expect((await watchlist(env)).map((w) => w.user_id)).toEqual([uid]);
 
-    // Manual member edits on the system group are refused.
+    // Manual member edits on the built-in group are refused.
     const { addGroupMembers } = await import("../src/services/groups.js");
     await expect(addGroupMembers({ env, actor: { id: null, upn: "test" }, privileged: true, selfId: null }, group!.id, [uid])).rejects.toThrow(/maintained automatically/);
 
-    // An expired flag drops the member on sweep.
-    await env.DB.prepare("UPDATE user_watch SET expires_at = ? WHERE user_id = ?").bind(new Date(Date.now() - 1000).toISOString(), uid).run();
-    expect(await sweepWatchlist(env)).toBe(1);
+    // An expired flag lapses on the sweep.
+    await env.DB.prepare("UPDATE risk_manual SET expires_at = ? WHERE user_id = ?").bind(new Date(Date.now() - 1000).toISOString(), uid).run();
+    await sweepWatchlist(env);
     expect(await watchedUser(env, uid)).toBeNull();
     expect(await memberOf(group!.id, uid)).toBeNull();
 
-    // Clearing a live flag removes the member too.
-    await flagUser(env, uid, "again", "auto:fails", 24);
+    await flagUser(env, uid, "again", "manual", 24);
     expect(await memberOf(group!.id, uid)).toBeTruthy();
     await unflagUser(env, uid);
     expect(await memberOf(group!.id, uid)).toBeNull();
   });
 
-  it("reserves the watchlist name and fails clearly when it is squatted", async () => {
+  it("reserves the risk group names", async () => {
     const { apiKey } = await bootstrapInstance({ domain: "horizon.test" });
-    const uid = await seedUser(apiKey, "ada");
-
-    // No writer may take the name - even an admin-scoped key would break
-    // lazy creation of the system group the same way.
-    const res = await apiCall("/api/v1/groups", { token: apiKey, body: { name: "Risk watchlist" } });
-    expect(res.status).toBe(400);
-    expect(JSON.stringify(res.body)).toMatch(/reserved/);
-    expect(await env.DB.prepare("SELECT 1 FROM groups WHERE name = 'Risk watchlist'").first()).toBeNull();
-
-    // A squat that predates the reservation (a direct row here): flagging
-    // fails with a diagnosis, not a bare UNIQUE crash, and the flag is still recorded.
-    await env.DB.prepare("INSERT INTO groups (name, description, rule) VALUES ('Risk watchlist', 'squat', '')").run();
-    await expect(flagUser(env, uid, "test", "manual")).rejects.toThrow(/not the system watchlist/);
-    expect(await watchedUser(env, uid)).toBeTruthy();
-
-    // Renaming the squatter's group frees the name; the next flag creates
-    // the real system group.
-    await env.DB.prepare("UPDATE groups SET name = 'Not the watchlist' WHERE name = 'Risk watchlist'").run();
-    await flagUser(env, uid, "test", "manual");
-    const group = await watchlistGroup(env);
-    expect(group).toBeTruthy();
-    expect(await memberOf(group!.id, uid)).toBeTruthy();
+    for (const name of ["User Risk: High", "User Risk: Medium", "User Risk: Low", "Risk watchlist"]) {
+      const res = await apiCall("/api/v1/groups", { token: apiKey, body: { name } });
+      expect(res.status).toBe(400);
+      expect(JSON.stringify(res.body)).toMatch(/reserved/);
+    }
   });
 });
 
@@ -185,7 +170,7 @@ describe("list sync", () => {
     await saveCfOne(env, { ...CONFIG, apiToken: "tok-1" });
     const config = (await getCfOne(env))!;
 
-    // Enable the domain + watchlist syncs; flag someone so the watchlist has an item.
+    // Enable the domain + (legacy) watchlist syncs - the watchlist means the three risk lists; flag someone so High has an item.
     await apiCall("/api/v1/integrations/cloudflare-one", { token: apiKey, method: "PUT", body: { account_id: "acct-1", lists: ["managed-domains", "watchlist"] } });
     await flagUser(env, (await env.DB.prepare("SELECT id FROM users WHERE username = 'ada'").first<{ id: number }>())!.id, "test", "manual");
 
@@ -196,7 +181,7 @@ describe("list sync", () => {
     });
     const r1 = await syncLists(env, config);
     expect(r1.failed).toEqual({});
-    expect(new Set(r1.synced)).toEqual(new Set(["watchlist", "managed-domains"]));
+    expect(new Set(r1.synced)).toEqual(new Set(["risk-high", "risk-medium", "risk-low", "managed-domains"]));
 
     const puts = calls.filter((c) => c.method === "PUT");
     const watchlistPut = puts.find((p) => p.body.items.some((i: { value: string }) => i.value === "ada@horizon.test"));
@@ -205,7 +190,7 @@ describe("list sync", () => {
     expect(domainPut).toBeTruthy();
 
     // Remote list deleted out from under us: the PUT 404s, the row is dropped and recreated.
-    const firstRow = (await env.DB.prepare("SELECT cf_list_id FROM cf_lists WHERE key = 'watchlist'").first<{ cf_list_id: string }>())!;
+    const firstRow = (await env.DB.prepare("SELECT cf_list_id FROM cf_lists WHERE key = 'risk-high'").first<{ cf_list_id: string }>())!;
     stubCfApi((url, method) => {
       if (method === "PUT" && url.pathname.includes(firstRow.cf_list_id)) return Response.json({ success: false, errors: [{ message: "not found" }] }, { status: 404 });
       if (method === "POST" && url.pathname.endsWith("/gateway/lists")) return Response.json({ success: true, result: { id: "list-healed" } });
@@ -213,7 +198,7 @@ describe("list sync", () => {
     });
     const r2 = await syncLists(env, config);
     expect(r2.failed).toEqual({});
-    expect((await env.DB.prepare("SELECT cf_list_id FROM cf_lists WHERE key = 'watchlist'").first<{ cf_list_id: string }>())!.cf_list_id).toBe("list-healed");
+    expect((await env.DB.prepare("SELECT cf_list_id FROM cf_lists WHERE key = 'risk-high'").first<{ cf_list_id: string }>())!.cf_list_id).toBe("list-healed");
   });
 
   it("a group with cf_list_sync gets its own email list", async () => {
@@ -291,7 +276,7 @@ describe("console and API", () => {
     const saved = await SELF.fetch(`${BASE}/admin/integrations/cf-one`, {
       method: "POST",
       headers: { ...FORM, Cookie: cookie },
-      body: new URLSearchParams({ account_id: "acct-1", api_token: "tok-1", team: "team", access_aud: "", list_watchlist: "1" }).toString(),
+      body: new URLSearchParams({ account_id: "acct-1", api_token: "tok-1", team: "team", access_aud: "", "list_risk-high": "1" }).toString(),
       redirect: "manual",
     });
     expect(saved.headers.get("Location")).toContain("saved=1");
@@ -304,7 +289,7 @@ describe("console and API", () => {
     expect(read.body.account_id).toBe("acct-1");
     expect(read.body.api_token_set).toBe(true);
     expect(JSON.stringify(read.body)).not.toContain("tok-1");
-    expect(read.body.lists).toContain("watchlist");
+    expect(read.body.lists).toContain("risk-high");
   });
 
   it("flags and clears users through the API", async () => {
@@ -316,11 +301,11 @@ describe("console and API", () => {
     expect(await watchedUser(env, (await env.DB.prepare("SELECT id FROM users WHERE username = 'ada'").first<{ id: number }>())!.id)).toBeTruthy();
 
     const userPage = await SELF.fetch(`${BASE}/admin/users/${(await env.DB.prepare("SELECT id FROM users WHERE username = 'ada'").first<{ id: number }>())!.id}`, { headers: { Cookie: await adminCookie() } });
-    expect(await userPage.text()).toContain("On watchlist");
+    expect(await userPage.text()).toContain("High risk");
 
     const clear = await apiCall("/api/v1/users/ada/watch", { token: apiKey, method: "DELETE" });
     expect(clear.status).toBe(200);
-    const group = await watchlistGroup(env);
+    const group = await env.DB.prepare("SELECT id FROM groups WHERE system = 'risk:high'").first<{ id: number }>();
     expect(await memberOf(group!.id, (await env.DB.prepare("SELECT id FROM users WHERE username = 'ada'").first<{ id: number }>())!.id)).toBeNull();
   });
 });

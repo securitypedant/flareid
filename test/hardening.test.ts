@@ -218,7 +218,7 @@ describe("shared signals", () => {
     expect((await res.json<{ accepted: string[] }>()).accepted).toContain(SSF_EVENTS["caep.session-revoked"]);
     expect(await env.DB.prepare("SELECT id FROM sessions WHERE user_id = ? AND revoked_at IS NULL").bind(userId).first()).toBeNull();
 
-    // A risk signal flags the user on the watchlist.
+    // A risk signal is a risk-engine signal (sticky, at least Medium by default).
     const flag = await new SignJWT({ events: { ["https://schemas.openid.net/secevent/risc/event-type/credential-compromise"]: { subject: { format: "email", email: upn } } } })
       .setProtectedHeader({ alg: "RS256", kid: "tx1" })
       .setIssuer("https://tx.example.com")
@@ -227,7 +227,8 @@ describe("shared signals", () => {
       .setJti(crypto.randomUUID())
       .sign(privateKey);
     expect((await SELF.fetch(`${BASE}/ssf/receive`, { method: "POST", body: flag })).status).toBe(202);
-    expect(await env.DB.prepare("SELECT user_id FROM user_watch WHERE user_id = ?").bind(userId).first()).toBeTruthy();
+    expect(await env.DB.prepare("SELECT 1 FROM risk_events WHERE user_id = ? AND signal = 'shared_signal'").bind(userId).first()).toBeTruthy();
+    expect((await env.DB.prepare("SELECT risk_level FROM users WHERE id = ?").bind(userId).first<{ risk_level: string }>())?.risk_level).toBe("medium");
   });
 
   it("rejects SETs from unknown issuers and bad signatures", async () => {

@@ -45,7 +45,9 @@ FlareID can keep Cloudflare Gateway lists up to date, so Gateway and Access poli
 
 | List | Contents |
 |---|---|
-| **FlareID risk watchlist** | Email addresses of people on the risk watchlist. |
+| **FlareID high risk users** | Email addresses of people the [risk engine](risk.md) rates High. |
+| **FlareID medium risk users** | People rated Medium. |
+| **FlareID low risk users** | People rated Low. |
 | **FlareID deprovisioned** | Email addresses of disabled accounts. |
 | **FlareID managed domains** | Your UPN domains, for example as trusted senders in Email Security. |
 | **FlareID sign-in failures** | IP addresses with repeated recent sign-in failures. |
@@ -63,21 +65,15 @@ When a synced app's Allow policies already select a FlareID group — by IdP gro
 
 This pairs naturally with [Cloudflare Access](cloudflare-access.md): FlareID stays the authority for who people are and which groups they belong to, and Access stays the authority for what they can reach.
 
-## Risk watchlist
+## Risk
 
-People on the watchlist are members of the **Risk watchlist** group, so you can sync it to a Cloudflare list or a SCIM target and tighten their inspection. People are added:
-
-- by hand, from their page under **Users**
-- automatically for 24 hours after a burst of failed sign-ins
-- by a security signal from a trusted transmitter (see [Shared Signals](shared-signals.md))
-
-Clear an entry from the watchlist on the **Cloudflare One** page.
+The [risk engine](risk.md) replaces the old risk watchlist. People it rates High, Medium or Low are in the built-in **User Risk** groups, and the three risk lists above push them to Cloudflare. Cloudflare's own Zero Trust risk level is one of its signals. The **High risk** card on this page lists who is High; setting someone there makes them at least High.
 
 ## Sign-in checks
 
 With the connection set up, an [authentication policy](policies.md) can also:
 
-- **Cloudflare risk cap**: refuse sign-in when Cloudflare's user risk score is above *low* or *medium*. If the check can't run, sign-in isn't blocked.
+- **Risk cap**: refuse sign-in when the person's [risk level](risk.md) is above *low* or *medium*. The level includes Cloudflare's Zero Trust risk score when that signal is on; if Cloudflare can't be reached, the rest of the level still applies.
 - **Require a WARP device certificate**: only allow sign-in from devices that present a client certificate. This needs mTLS enforced on the zone.
 
 ## Protect the admin console with Access

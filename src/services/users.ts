@@ -1,3 +1,4 @@
+import { resolveCredentialRisk } from "../lib/risk.js";
 import type { Env } from "../env.js";
 import { sendInvitation, sendPasswordReset } from "../lib/account-email.js";
 import { revokeAccountTokens } from "../lib/account-tokens.js";
@@ -432,6 +433,7 @@ export async function resetUserPassword(ctx: ServiceCtx, id: number, chosen: str
   await ctx.env.DB.prepare("UPDATE users SET password_hash = ?, password_salt = ?, password_iterations = ?, updated_at = ? WHERE id = ?")
     .bind(hash, salt, iterations, new Date().toISOString(), id)
     .run();
+  await resolveCredentialRisk(ctx.env, id, "password reset by an administrator");
   // Same compromise response as the self-service change: sessions, tokens
   // and passkeys all go - a passkey minted while the account was exposed
   // would otherwise keep authenticating without the new password. The rest of
