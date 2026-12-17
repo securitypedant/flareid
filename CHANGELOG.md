@@ -4,6 +4,16 @@ Notable changes to FlareID. This project follows [semantic
 versioning](https://semver.org/) from v1.0.0 onward; until then, minor versions
 may break things.
 
+## [4.23.1] - 2026-12-17
+
+### Fixed
+- **Saving the List sync card on Integrations → Cloudflare One wiped the
+  connection.** The card posts only its checkboxes, and the handler treated the
+  missing account ID, team name and AUD as empty. The page then looked blank:
+  no connection, so no sync details. The card now changes only the list syncs,
+  and saving it with nothing ticked turns them all off (it used to be
+  impossible).
+
 ## [4.23.0] - 2026-12-12
 
 Closing the API gaps: everything the service does is now reachable through the

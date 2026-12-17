@@ -3759,6 +3759,15 @@ admin.get(CFONE, async (c) => {
 
 admin.post(CFONE, async (c) => {
   const body = await c.req.parseBody({ all: true });
+  // The List sync card posts here too, with only its checkboxes: it must not
+  // touch the connection (it used to blank the account id, team and AUD), and
+  // saving it with nothing ticked turns every list sync off.
+  if (body.account_id === undefined) {
+    const lists = LIST_SYNCS.map((l) => l.key).filter((k) => body[`list_${k}`] === "1");
+    await setEnabledListSyncs(c.env, lists);
+    await audit(consoleCtx(c), "cfone.configured", "cloudflare-one", { lists });
+    return c.redirect(`${CFONE}?saved=1`, 302);
+  }
   const team = String(body.team ?? "").trim();
   const accessAud = String(body.access_aud ?? "").trim();
   // Turning the console check on (or changing it) from a request that didn't
