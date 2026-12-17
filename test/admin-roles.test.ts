@@ -203,6 +203,32 @@ describe("step-up re-authentication", () => {
     expect(await env.DB.prepare("SELECT 1 FROM api_keys WHERE name = 'k'").first()).not.toBeNull();
   });
 
+  it("holds a change carrying a secret through step-up and saves it after (the Cloudflare OAuth client)", async () => {
+    await bootstrapInstance({ domain: "horizon.test" });
+    const id = (await env.DB.prepare("SELECT id FROM users WHERE username = 'admin'").first<{ id: number }>())!.id;
+    const { setCookie, sessionId } = await createSession(env, id, ["pwd", "mfa"], new Request(BASE));
+    const cookie = setCookie.split(";")[0]!;
+    await env.DB.prepare("UPDATE sessions SET created_at = ? WHERE id = ?").bind(new Date(Date.now() - 30 * 60 * 1000).toISOString(), sessionId).run();
+
+    const blocked = await SELF.fetch(`${BASE}/admin/integrations/cf-one/oauth/client`, { method: "POST", headers: { ...FORM, Cookie: cookie, Referer: `${BASE}/admin/integrations/cf-one` }, body: new URLSearchParams({ oauth_client_id: "cf-client", oauth_client_secret: "cf-secret-value" }).toString(), redirect: "manual" });
+    const next = new URL(`${BASE}${blocked.headers.get("Location")!}`).searchParams.get("next")!;
+    expect(next).toMatch(/^\/admin\/reauth\/resume\?id=/);
+    const page = await (await get(blocked.headers.get("Location")!, cookie)).text();
+    expect(page).toContain("Your change on Integrations \u203a Cloudflare One is on hold");
+    expect(page).toContain("Confirm and save");
+
+    await post("/admin/reauth", cookie, { password: "test-admin-password-1", next });
+    const resume = await get(next, cookie);
+    expect(resume.headers.get("Cache-Control")).toBe("no-store");
+    const html = await resume.text();
+    expect(html).toContain('action="/admin/integrations/cf-one/oauth/client"');
+    const replayed = Object.fromEntries([...html.matchAll(/name="([^"]+)" value="([^"]*)"/g)].map((m) => [m[1], m[2]]));
+    expect(replayed).toMatchObject({ oauth_client_id: "cf-client", oauth_client_secret: "cf-secret-value" });
+    const saved = await post("/admin/integrations/cf-one/oauth/client", cookie, replayed);
+    expect(saved.status).toBe(302);
+    expect(await env.DB.prepare("SELECT value FROM idp_settings WHERE key = 'cfone.oauth_client_id'").first<{ value: string }>()).toEqual({ value: "cf-client" });
+  });
+
   it("gates every console POST on a stale session - including user create, groups, and non-digit id spellings", async () => {
     const { apiKey } = await bootstrapInstance({ domain: "horizon.test" });
     await apiCall("/api/v1/users", { token: apiKey, body: { username: "pat", given_name: "Pat", status: "active" } });

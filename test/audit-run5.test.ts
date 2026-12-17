@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeEach } from "vitest";
 import { env, SELF } from "cloudflare:test";
 import { apiCall, BASE, bootstrapInstance, resetDatabase } from "./helpers.js";
-import { stashPendingAction } from "../src/lib/step-up.js";
+import { stashPendingAction, takePendingAction } from "../src/lib/step-up.js";
 import { createScimTarget, updateScimTarget, getScimTarget } from "../src/lib/scim-targets.js";
 import { configureAccessApp } from "../src/lib/cfone.js";
 import { adminRoleGroupIds } from "../src/lib/admin-roles.js";
@@ -175,15 +175,22 @@ describe("SCIM target credential on repoint", () => {
   });
 });
 
-describe("pending-action stash refuses credential fields", () => {
-  it("returns null when the form carries a password/secret/token/key field", async () => {
+describe("pending-action stash seals credential fields", () => {
+  it("keeps a password/secret/token/key field sealed at rest and hands it back once", async () => {
     await bootstrapInstance();
     const req = new Request(`${BASE}/admin/users`, {
       method: "POST",
       headers: { "Content-Type": "application/x-www-form-urlencoded" },
       body: new URLSearchParams({ username: "x", password: "hunter2" }).toString(),
     });
-    expect(await stashPendingAction(env, "sess-1", req, "/admin/users")).toBeNull();
+    const id = await stashPendingAction(env, "sess-1", req, "/admin/users");
+    expect(id).toBeTruthy();
+    const raw = (await env.SESSIONS_KV.get(`stepup-pending:${id}`))!;
+    expect(raw).not.toContain("hunter2");
+    expect(raw).toContain('"username","x"');
+    expect(await takePendingAction(env, "sess-2", id!)).toBeNull();
+    expect((await takePendingAction(env, "sess-1", id!))?.fields).toEqual([["username", "x"], ["password", "hunter2"]]);
+    expect(await takePendingAction(env, "sess-1", id!)).toBeNull();
   });
 
   it("stashes a benign form", async () => {

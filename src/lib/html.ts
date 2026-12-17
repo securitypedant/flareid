@@ -101,6 +101,20 @@ const STYLES = `
   .center-narrow { max-width: 460px; margin: 6vh auto 0; }
   .center-narrow .card { padding: 26px 28px 22px; }
   .center-narrow h2 { margin: 0 0 6px; }
+  /* Step-up: an interim security check in front of a held change */
+  .stepup { max-width: 440px; margin: 7vh auto 0; }
+  .stepup .card { padding: 28px 30px 24px; }
+  .stepup-head { display: flex; gap: 14px; align-items: center; margin-bottom: 18px; }
+  .stepup-icon { flex: none; width: 44px; height: 44px; border-radius: 12px; display: grid; place-items: center; background: var(--fi-accent-soft); color: var(--fi-accent); }
+  .stepup-head h2 { margin: 0; font-size: 1.25rem; }
+  .stepup-head p { margin: 2px 0 0; color: var(--fi-muted); font-size: 0.875rem; }
+  .stepup-hold { border: 1px solid var(--fi-line); border-left: 3px solid var(--fi-accent); border-radius: 8px; background: var(--fi-canvas); padding: 12px 14px; margin-bottom: 20px; font-size: 0.875rem; color: var(--fi-body); line-height: 1.5; }
+  .stepup-hold strong { color: var(--fi-ink); display: block; margin-bottom: 2px; }
+  .stepup form input[type=password], .stepup form input[type=text] { width: 100%; max-width: none; }
+  .stepup .stepup-submit { width: 100%; margin-top: 6px; }
+  .stepup-or { display: flex; align-items: center; gap: 10px; color: var(--fi-faint); font-size: 0.8125rem; margin: 18px 0 12px; }
+  .stepup-or::before, .stepup-or::after { content: ""; flex: 1; border-top: 1px solid var(--fi-line); }
+  .stepup-foot { margin-top: 18px; text-align: center; font-size: 0.875rem; }
   .spin-wrap { display: flex; justify-content: center; padding: 40px 0; }
   .spinner { width: 36px; height: 36px; border-radius: 50%; border: 3px solid var(--fi-line); border-top-color: var(--fi-accent); animation: fi-spin 0.8s linear infinite; }
   @keyframes fi-spin { to { transform: rotate(360deg); } }

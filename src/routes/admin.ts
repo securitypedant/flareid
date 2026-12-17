@@ -265,10 +265,21 @@ function safeNext(next: string | undefined): string {
   return next && next.startsWith("/admin") && !next.startsWith("//") ? next : "/admin";
 }
 
+/** "Integrations › Cloudflare One" for /admin/integrations/cf-one - names the page whose change is on hold. */
+const STEP_UP_WORDS: Record<string, string> = { "cf-one": "Cloudflare One", scim: "SCIM", mcp: "MCP server", "api-keys": "API keys", saml: "SAML", oidc: "OIDC", ldap: "LDAP", ssf: "Shared Signals", mfa: "MFA" };
+function stepUpPlace(path: string): string {
+  const parts = path.split("?")[0]!.replace(/^\/admin\/?/, "").split("/").filter((p) => p && !/^\d+$/.test(p)).slice(0, 3);
+  if (!parts.length) return "the admin console";
+  return parts.map((p) => STEP_UP_WORDS[p] ?? p.replace(/-/g, " ").replace(/^./, (ch) => ch.toUpperCase())).join(" \u203a ");
+}
+
+const LOCK_ICON = `<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>`;
+
 admin.get("/admin/reauth", async (c) => {
   const user = c.get("user");
   const next = safeNext(c.req.query("next"));
   const back = safeNext(c.req.query("back") ?? next);
+  const held = next.startsWith("/admin/reauth/resume");
   const hasPasskey = await userHasPasskey(c.env, user.id);
   const emailStep = await reauthNeedsEmailCode(c.env, user);
   const sentTo = c.req.query("sent");
@@ -276,31 +287,44 @@ admin.get("/admin/reauth", async (c) => {
     layout(
       c,
       "Confirm it's you",
-      `<div class="center-narrow">${cardSection(`
+      `<div class="stepup">${cardSection(`
+        <div class="stepup-head">
+          <span class="stepup-icon">${LOCK_ICON}</span>
+          <div><h2>Confirm it's you</h2><p>Security check before a sensitive change</p></div>
+        </div>
+        <div class="stepup-hold">
+          ${
+            held
+              ? `<strong>Your change on ${escapeHtml(stepUpPlace(back))} is on hold.</strong>It changes credentials or security settings, and you last signed in more than ${STEP_UP_WINDOW_MINUTES} minutes ago. Confirm and it is saved straight away - nothing to retype.`
+              : `<strong>You'll need to submit your change again.</strong>The change on ${escapeHtml(stepUpPlace(back))} changes credentials or security settings, and you last signed in more than ${STEP_UP_WINDOW_MINUTES} minutes ago. It couldn't be held (a file upload or a very large form), so after you confirm you'll go back to it.`
+          }
+        </div>
         ${c.req.query("error") ? `<p class="error">${escapeHtml(c.req.query("error")!)}</p>` : ""}
-        <p class="muted" style="margin-top:0;">This action changes credentials or security settings, so it needs you to have signed in within the last ${STEP_UP_WINDOW_MINUTES} minutes. Confirm, and what you were doing carries on.</p>
         <form method="POST" action="/admin/reauth">
           <input type="hidden" name="next" value="${escapeHtml(next)}" />
           <label for="password">Password</label>
-          <input type="password" id="password" name="password" required autocomplete="current-password" style="max-width:320px;" />
-          ${user.mfa_enabled ? `<label for="code">Authenticator code or backup code</label><input type="text" id="code" name="code" maxlength="12" required autocomplete="one-time-code" style="max-width:160px;" />` : ""}
+          <input type="password" id="password" name="password" required autocomplete="current-password" autofocus />
+          ${user.mfa_enabled ? `<label for="code">Authenticator code or backup code</label><input type="text" id="code" name="code" maxlength="12" required inputmode="numeric" autocomplete="one-time-code" />` : ""}
           ${
             emailStep
               ? `<label for="email_code">Code from your email</label>
-                 <input type="text" id="email_code" name="email_code" inputmode="numeric" maxlength="6" required autocomplete="one-time-code" style="max-width:160px;" />
-                 <p class="muted" style="margin-top:-6px;">${sentTo ? `Sent to ${escapeHtml(sentTo)}. It works for ${EMAIL_OTP_MINUTES} minutes.` : "Send yourself a code first."}</p>`
+                 <input type="text" id="email_code" name="email_code" inputmode="numeric" maxlength="6" required autocomplete="one-time-code" />
+                 <p class="muted" style="margin-top:-6px;">${sentTo ? `Sent to ${escapeHtml(sentTo)}. It works for ${EMAIL_OTP_MINUTES} minutes.` : "Send yourself a code first."}</p>
+                 <button class="secondary" type="submit" formaction="/admin/reauth/email/send" formnovalidate style="width:100%; margin-bottom:8px;">${sentTo ? "Send another code" : "Email me a code"}</button>`
               : ""
           }
-          <div class="form-actions"><button class="primary" type="submit">Confirm</button>${emailStep ? `<button class="secondary" type="submit" formaction="/admin/reauth/email/send" formnovalidate>${sentTo ? "Send another code" : "Email me a code"}</button>` : ""}${cancelLink(back)}</div>
+          <button class="primary stepup-submit" type="submit">${held ? "Confirm and save" : "Confirm"}</button>
         </form>
         ${
           hasPasskey
-            ? `<div class="auth-passkey" style="max-width:320px;">
-                <button class="secondary" type="button" data-passkey-login data-param="next" data-flow="${escapeHtml(next)}" data-options="/admin/reauth/passkey/options" data-post="/admin/reauth/passkey" style="width:100%;">Or confirm with a passkey</button>
+            ? `<div class="stepup-or">or</div>
+               <div class="auth-passkey" style="margin-top:0;">
+                <button class="secondary" type="button" data-passkey-login data-param="next" data-flow="${escapeHtml(next)}" data-options="/admin/reauth/passkey/options" data-post="/admin/reauth/passkey" style="width:100%;">Confirm with a passkey</button>
                 <p class="muted" id="passkey-login-status" style="margin:6px 0 0; font-size:0.8125rem;"></p>
               </div>${scriptTag(PASSKEY_LOGIN_SCRIPT)}`
             : ""
         }
+        <div class="stepup-foot"><a href="${escapeHtml(back)}">Cancel and go back${held ? " without saving" : ""}</a></div>
       `)}</div>`,
       [{ label: "Admin", href: "/admin" }, { label: "Confirm it's you" }]
     )
@@ -316,6 +340,8 @@ admin.get("/admin/reauth/resume", async (c) => {
   const back = safeNext(c.req.query("to"));
   const pending = await takePendingAction(c.env, c.get("sessionId"), String(c.req.query("id") ?? ""));
   if (!pending) return c.redirect(back, 303);
+  // The replay form carries what was submitted (credentials included): never cache it.
+  c.header("Cache-Control", "no-store");
   return c.html(
     layout(
       c,

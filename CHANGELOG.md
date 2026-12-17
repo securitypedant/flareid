@@ -4,6 +4,29 @@ Notable changes to FlareID. This project follows [semantic
 versioning](https://semver.org/) from v1.0.0 onward; until then, minor versions
 may break things.
 
+## [4.24.1] - 2026-12-17
+
+### Fixed
+- **A change carrying a secret was lost after step-up.** When an
+  administrator's sign-in was more than 10 minutes old, saving a form with a
+  credential field (for example the Cloudflare OAuth client secret) asked
+  them to confirm it was them. Afterwards it dropped them back on the page
+  with nothing saved: the held-change stash refused credential fields, so
+  they were never kept at all. Those fields are now sealed with the
+  instance's key-encryption key while held (one-shot, bound to the session,
+  gone within 10 minutes), and the change is saved as soon as they confirm.
+  The page that replays it is never cached.
+
+### Changed
+- **The step-up page says what is happening.** "Confirm it's you" now opens
+  with a lock and the heading "Security check before a sensitive change",
+  and names the held change ("Your change on Integrations › Cloudflare One
+  is on hold"). The fields are full width, the button reads "Confirm and
+  save", the passkey option sits below an "or", and the cancel link says it
+  goes back without saving. When a change can't be held (a file upload or a
+  very large form), the page says up front that it will need submitting
+  again.
+
 ## [4.24.0] - 2026-12-17
 
 ### Added

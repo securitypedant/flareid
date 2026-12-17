@@ -1,4 +1,5 @@
 import type { Env } from "../env.js";
+import { sealText, unsealText } from "./sealed.js";
 import { markConsumed } from "./one-shot.js";
 
 /**
@@ -75,6 +76,8 @@ export interface PendingAction {
 const PENDING_PREFIX = "stepup-pending:";
 const PENDING_MAX_BYTES = 64 * 1024;
 const SENSITIVE_FIELD = /password|secret|token|credential|api[_-]?key/i;
+/** Marks a stashed value that is sealed (credential fields - see stashPendingAction). */
+const SEALED_MARK = "\u0000sealed:";
 
 /** Stashes a form POST for replay after step-up; null when it can't be replayed (a file upload, an oversized body, a KV failure). */
 export async function stashPendingAction(env: Env, sessionId: string, req: Request, back: string): Promise<string | null> {
@@ -86,10 +89,16 @@ export async function stashPendingAction(env: Env, sessionId: string, req: Reque
       if (typeof value !== "string") return null;
       bytes += name.length + value.length;
       if (bytes > PENDING_MAX_BYTES) return null;
-      // A credential field never goes into the stash: the secret would sit in
-      // KV plaintext and come back inside the resume page's hidden inputs.
-      // Refusing the replay means the admin retypes the form after step-up.
-      if (SENSITIVE_FIELD.test(name)) return null;
+      // A credential field is sealed with the instance's key-encryption key
+      // rather than kept in KV as plaintext (refusing it silently dropped the
+      // change, e.g. an OAuth client secret). No key, no replay: the admin
+      // retypes the form after step-up.
+      if (SENSITIVE_FIELD.test(name) && value) {
+        const sealed = await sealText(env, value);
+        if (!sealed) return null;
+        fields.push([name, SEALED_MARK + sealed]);
+        continue;
+      }
       fields.push([name, value]);
     }
     const id = crypto.randomUUID();
@@ -111,5 +120,15 @@ export async function takePendingAction(env: Env, sessionId: string, id: string)
   if (!parsed?.sessionId || parsed.sessionId !== sessionId || !parsed.path.startsWith("/admin")) return null;
   if (!(await markConsumed(env, PENDING_PREFIX + id))) return null;
   await env.SESSIONS_KV.delete(PENDING_PREFIX + id);
-  return { path: parsed.path, fields: parsed.fields, back: parsed.back.startsWith("/admin") ? parsed.back : "/admin" };
+  const fields: [string, string][] = [];
+  for (const [name, value] of parsed.fields) {
+    if (!value.startsWith(SEALED_MARK)) {
+      fields.push([name, value]);
+      continue;
+    }
+    const plain = await unsealText(env, value.slice(SEALED_MARK.length));
+    if (plain === null) return null;
+    fields.push([name, plain]);
+  }
+  return { path: parsed.path, fields, back: parsed.back.startsWith("/admin") ? parsed.back : "/admin" };
 }
