@@ -17,6 +17,13 @@ export interface Env {
    */
   CF_TEAM_DOMAIN?: string;
   /**
+   * Optional Cloudflare OAuth client (Manage Account -> OAuth clients) for
+   * "Connect with Cloudflare" on Integrations -> Cloudflare One. Override the
+   * client stored from the console. lib/cf-oauth.ts.
+   */
+  CF_OAUTH_CLIENT_ID?: string;
+  CF_OAUTH_CLIENT_SECRET?: string;
+  /**
    * DANGEROUS dev-only escape hatch: allow plain-http requests on non-localhost
    * hosts (a private docker network in e2e). Never set in production - it
    * re-opens the http downgrade path for passwords and bearer keys.

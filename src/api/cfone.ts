@@ -4,6 +4,9 @@ import { assertMayTouchUser } from "../services/guards.js";
 import { accessLogoutDomain } from "../lib/access-logout.js";
 import { setAccessLogout, ACCESS_APPS_SYNC_HOURS, accessAppsSyncHours, configureAccessApp, enabledListSyncs, flagUser, getCfOne, grantHints, LIST_SYNCS, listAccessApps, listSyncStatus, saveCfOne, setEnabledListSyncs, sweepWatchlist, syncAccessApps, syncLists, unflagUser, watchlist } from "../lib/cfone.js";
 import { logAudit } from "../lib/audit.js";
+import { cfOAuthClient, cfOAuthDisconnect, saveCfOAuthClient } from "../lib/cf-oauth.js";
+import { setupAccessLogin } from "../lib/cf-setup.js";
+import { cfOneClearCaches, cfOneReady } from "../lib/cfone.js";
 import { auditActor } from "../lib/api-auth.js";
 import { getSetting, setSetting } from "../lib/settings.js";
 import { defineRoute, notFound, param, readJson, type ApiContext } from "./openapi.js";
@@ -23,6 +26,8 @@ const CfOneSchema = z
     access_aud: z.string().openapi({ description: "AUD tag of the Access application protecting the admin console; empty disables the JWT check." }),
     access_logout: z.boolean().openapi({ description: "Sign-out also ends the Cloudflare Access session (https://{team}.cloudflareaccess.com/cdn-cgi/access/logout), since Access takes no part in OIDC logout. Needs `team`." }),
     api_token_set: z.boolean().openapi({ description: "Whether an API token is stored; the token itself is never returned." }),
+    auth: z.enum(["token", "oauth"]).openapi({ description: "How FlareID reaches Cloudflare: a pasted API token, or Connect with Cloudflare (OAuth, made in the console)." }),
+    oauth_client_id: z.string().openapi({ description: "The Cloudflare OAuth client used by Connect with Cloudflare; empty when none. Its secret is never returned." }),
     lists: z.array(z.string()).openapi({ description: "The list syncs that run (see /sync for per-group syncs)." }),
     list_status: z.array(z.object({ key: z.string(), cf_list_id: z.string(), kind: z.string(), item_count: z.number(), synced_at: z.string().nullable() })),
     watchlist: z.array(z.object({ user_id: z.number(), upn: z.string(), reason: z.string(), source: z.string(), flagged_at: z.string(), expires_at: z.string().nullable() })),
@@ -39,6 +44,8 @@ async function cfOneJson(env: ApiContext["env"]) {
     access_aud: config?.accessAud ?? "",
     access_logout: (await getSetting(env, "cfone.access_logout")) === "true",
     api_token_set: Boolean(config?.apiToken),
+    auth: config?.auth ?? "token",
+    oauth_client_id: (await cfOAuthClient(env))?.clientId ?? "",
     lists: [...(await enabledListSyncs(env))],
     list_status: await listSyncStatus(env),
     watchlist: await watchlist(env),
@@ -49,6 +56,69 @@ async function cfOneJson(env: ApiContext["env"]) {
 defineRoute(
   { method: "get", path: "/api/v1/integrations/cloudflare-one", tag: "Cloudflare One", permission: "cfone:read", summary: "Read the Cloudflare One connection and sync status", response: CfOneSchema },
   async (c) => c.json(await cfOneJson(c.env))
+);
+
+defineRoute(
+  {
+    method: "put",
+    path: "/api/v1/integrations/cloudflare-one/oauth-client",
+    tag: "Cloudflare One",
+    permission: "cfone:write",
+    summary: "Set the Cloudflare OAuth client for Connect with Cloudflare",
+    description:
+      "The OAuth client registered in the Cloudflare dashboard (Manage Account -> OAuth clients) with redirect URL `{issuer}/admin/integrations/cf-one/oauth/callback`. The connection itself is made in the console, because an administrator has to approve it on Cloudflare's consent screen. An omitted or empty `client_secret` keeps the stored one; an empty `client_id` removes the client. `CF_OAUTH_CLIENT_ID` / `CF_OAUTH_CLIENT_SECRET` variables on the Worker override it.",
+    body: z.object({ client_id: z.string(), client_secret: z.string().optional() }),
+    response: z.object({ ok: z.literal(true), client_id: z.string() }),
+  },
+  async (c) => {
+    const body = await readJson<{ client_id: string; client_secret?: string }>(c);
+    await saveCfOAuthClient(c.env, { clientId: String(body.client_id ?? ""), clientSecret: body.client_secret });
+    await logAudit(c.env, auditActor(c.get("apiActor")), "cfone.oauth_client_saved", "cloudflare-one", undefined, c.req.raw);
+    return c.json({ ok: true as const, client_id: (await cfOAuthClient(c.env))?.clientId ?? "" });
+  }
+);
+
+defineRoute(
+  {
+    method: "delete",
+    path: "/api/v1/integrations/cloudflare-one/oauth",
+    tag: "Cloudflare One",
+    permission: "cfone:write",
+    summary: "Disconnect Connect with Cloudflare",
+    description: "Revokes the OAuth refresh token at Cloudflare and forgets the tokens. The account id, team and anything set up through the connection stay; a stored API token takes over if there is one.",
+    response: z.object({ ok: z.literal(true) }),
+  },
+  async (c) => {
+    await cfOAuthDisconnect(c.env);
+    cfOneClearCaches();
+    await logAudit(c.env, auditActor(c.get("apiActor")), "cfone.oauth_disconnected", "cloudflare-one", undefined, c.req.raw);
+    return c.json({ ok: true as const });
+  }
+);
+
+defineRoute(
+  {
+    method: "post",
+    path: "/api/v1/integrations/cloudflare-one/access-login",
+    tag: "Cloudflare One",
+    permission: "cfone:write",
+    summary: "Add FlareID as a Zero Trust login method, with SCIM",
+    description:
+      "Over the Cloudflare One connection: creates (or updates) the OIDC client Access signs in through, adds FlareID as an OpenID Connect login method in Zero Trust with SCIM provisioning on, and points a SCIM target named Cloudflare Access at it. Running it again converges: the client secret is rotated and handed to Cloudflare in the same step. Needs the account id, credential and team name. `scim` is `configured` when the SCIM target was (re)written, `kept` when Cloudflare returned no new secret and the existing target stays, `missing` when there is no secret and no target.",
+    response: z.object({ ok: z.literal(true), client_id: z.string(), idp_id: z.string(), created: z.boolean(), scim: z.enum(["configured", "kept", "missing"]) }),
+  },
+  async (c) => {
+    const config = await getCfOne(c.env);
+    if (!cfOneReady(config)) throw new ServiceError(400, "Connect the Zero Trust account first (account id and credential).");
+    let result;
+    try {
+      result = await setupAccessLogin(c.env, config!, c.env.ISSUER_URL);
+    } catch (e) {
+      throw new ServiceError(400, e instanceof Error ? e.message : String(e));
+    }
+    await logAudit(c.env, auditActor(c.get("apiActor")), "cfone.access_login_setup", "cloudflare-one", { ...result }, c.req.raw);
+    return c.json({ ok: true as const, ...result });
+  }
 );
 
 defineRoute(

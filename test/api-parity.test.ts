@@ -52,6 +52,9 @@ const CONSOLE_TO_API: Record<string, string | string[]> = {
   "POST /admin/users/:id/reports/:rid/resolve": "POST /api/v1/account-reports/{id}/resolve",
   "POST /admin/integrations/cf-one": "PUT /api/v1/integrations/cloudflare-one",
   "POST /admin/integrations/cf-one/sync": "POST /api/v1/integrations/cloudflare-one/sync",
+  "POST /admin/integrations/cf-one/oauth/client": "PUT /api/v1/integrations/cloudflare-one/oauth-client",
+  "POST /admin/integrations/cf-one/oauth/disconnect": "DELETE /api/v1/integrations/cloudflare-one/oauth",
+  "POST /admin/integrations/cf-one/login-setup": "POST /api/v1/integrations/cloudflare-one/access-login",
   "POST /admin/integrations/cf-one/watch": "PUT /api/v1/users/{username}/watch",
   "POST /admin/integrations/cf-one/watch/:uid/remove": "DELETE /api/v1/users/{username}/watch",
   "POST /admin/integrations/cf-one/apps/sync": "POST /api/v1/integrations/cloudflare-one/access-apps/sync",
@@ -161,6 +164,9 @@ const CONSOLE_ONLY: Record<string, string> = {
   "POST /admin/reauth": "step-up re-authentication (password or code)",
   "POST /admin/reauth/passkey": "step-up re-authentication (passkey)",
   "POST /admin/reauth/email/send": "step-up re-authentication (emailed code)",
+  // Connect with Cloudflare needs a person on Cloudflare's consent screen; the
+  // API sets the OAuth client and disconnects, but cannot approve for anyone.
+  "POST /admin/integrations/cf-one/oauth/start": "OAuth authorisation redirect to Cloudflare's consent screen",
 };
 
 /**
@@ -279,6 +285,7 @@ const CONSOLE_GET_TO_API: Record<string, string[]> = {
 
 /** Pages a token has no use for: rendered forms, wizards, redirects and step-up ceremonies. */
 const CONSOLE_GET_ONLY: Record<string, string> = {
+  "GET /admin/integrations/cf-one/oauth/callback": "OAuth redirect back from Cloudflare's consent screen (completes Connect with Cloudflare)",
   "GET /admin/access/reviews/new": "rendered form",
   "GET /admin/api-keys/new": "rendered form",
   "GET /admin/branding/email-templates/preview": "UI render preview",

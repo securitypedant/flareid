@@ -4,7 +4,7 @@ Generated from the route definitions by `npm run docs:api`; do not edit by hand.
 The same document is served by every deployment at `GET /api/v1/openapi.json` (no token needed), and is in [openapi.json](openapi.json).
 See [api.md](api.md) for authentication, permissions and worked examples.
 
-API version 4.23.1.
+API version 4.24.0.
 
 ## Contents
 
@@ -2924,6 +2924,9 @@ The Cloudflare One (Zero Trust) connection, gateway-list sync and the risk watch
 | `GET` | `/api/v1/integrations/cloudflare-one` | `cfone:read` | Read the Cloudflare One connection and sync status |
 | `PUT` | `/api/v1/integrations/cloudflare-one` | `cfone:write` | Configure the Cloudflare One connection |
 | `PATCH` | `/api/v1/integrations/cloudflare-one` | `cfone:write` | Change part of the Cloudflare One connection |
+| `PUT` | `/api/v1/integrations/cloudflare-one/oauth-client` | `cfone:write` | Set the Cloudflare OAuth client for Connect with Cloudflare |
+| `DELETE` | `/api/v1/integrations/cloudflare-one/oauth` | `cfone:write` | Disconnect Connect with Cloudflare |
+| `POST` | `/api/v1/integrations/cloudflare-one/access-login` | `cfone:write` | Add FlareID as a Zero Trust login method, with SCIM |
 | `PUT` | `/api/v1/integrations/cloudflare-one/access-logout` | `cfone:write` | Sign people out of Cloudflare Access too |
 | `POST` | `/api/v1/integrations/cloudflare-one/sync` | `cfone:write` | Run the list sync now |
 | `PUT` | `/api/v1/users/{username}/watch` | `cfone:write` | Flag a user on the risk watchlist |
@@ -2950,6 +2953,8 @@ Response `200`:
 | `access_aud` | string | yes | AUD tag of the Access application protecting the admin console; empty disables the JWT check. |
 | `access_logout` | boolean | yes | Sign-out also ends the Cloudflare Access session (https://{team}.cloudflareaccess.com/cdn-cgi/access/logout), since Access takes no part in OIDC logout. Needs `team`. |
 | `api_token_set` | boolean | yes | Whether an API token is stored; the token itself is never returned. |
+| `auth` | "token" \| "oauth" | yes | How FlareID reaches Cloudflare: a pasted API token, or Connect with Cloudflare (OAuth, made in the console). |
+| `oauth_client_id` | string | yes | The Cloudflare OAuth client used by Connect with Cloudflare; empty when none. Its secret is never returned. |
 | `lists` | string[] | yes | The list syncs that run (see /sync for per-group syncs). |
 | `list_status` | object[] | yes |  |
 | `watchlist` | object[] | yes |  |
@@ -2989,6 +2994,8 @@ Response `200`:
 | `access_aud` | string | yes | AUD tag of the Access application protecting the admin console; empty disables the JWT check. |
 | `access_logout` | boolean | yes | Sign-out also ends the Cloudflare Access session (https://{team}.cloudflareaccess.com/cdn-cgi/access/logout), since Access takes no part in OIDC logout. Needs `team`. |
 | `api_token_set` | boolean | yes | Whether an API token is stored; the token itself is never returned. |
+| `auth` | "token" \| "oauth" | yes | How FlareID reaches Cloudflare: a pasted API token, or Connect with Cloudflare (OAuth, made in the console). |
+| `oauth_client_id` | string | yes | The Cloudflare OAuth client used by Connect with Cloudflare; empty when none. Its secret is never returned. |
 | `lists` | string[] | yes | The list syncs that run (see /sync for per-group syncs). |
 | `list_status` | object[] | yes |  |
 | `watchlist` | object[] | yes |  |
@@ -3028,10 +3035,72 @@ Response `200`:
 | `access_aud` | string | yes | AUD tag of the Access application protecting the admin console; empty disables the JWT check. |
 | `access_logout` | boolean | yes | Sign-out also ends the Cloudflare Access session (https://{team}.cloudflareaccess.com/cdn-cgi/access/logout), since Access takes no part in OIDC logout. Needs `team`. |
 | `api_token_set` | boolean | yes | Whether an API token is stored; the token itself is never returned. |
+| `auth` | "token" \| "oauth" | yes | How FlareID reaches Cloudflare: a pasted API token, or Connect with Cloudflare (OAuth, made in the console). |
+| `oauth_client_id` | string | yes | The Cloudflare OAuth client used by Connect with Cloudflare; empty when none. Its secret is never returned. |
 | `lists` | string[] | yes | The list syncs that run (see /sync for per-group syncs). |
 | `list_status` | object[] | yes |  |
 | `watchlist` | object[] | yes |  |
 | `apps_sync_hours` | number | yes | How often the scheduled pull refreshes the Access-app mirror (1, 2, 6, 12 or 24 hours). |
+
+Errors: `400`, `401`, `403` (`{ "error", "message" }`).
+
+### `PUT /api/v1/integrations/cloudflare-one/oauth-client`
+
+Set the Cloudflare OAuth client for Connect with Cloudflare.
+
+The OAuth client registered in the Cloudflare dashboard (Manage Account -> OAuth clients) with redirect URL `{issuer}/admin/integrations/cf-one/oauth/callback`. The connection itself is made in the console, because an administrator has to approve it on Cloudflare's consent screen. An omitted or empty `client_secret` keeps the stored one; an empty `client_id` removes the client. `CF_OAUTH_CLIENT_ID` / `CF_OAUTH_CLIENT_SECRET` variables on the Worker override it.
+
+Permission: `cfone:write`
+
+Request body:
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `client_id` | string | yes |  |
+| `client_secret` | string | no |  |
+
+Response `200`:
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `ok` | true | yes |  |
+| `client_id` | string | yes |  |
+
+Errors: `400`, `401`, `403` (`{ "error", "message" }`).
+
+### `DELETE /api/v1/integrations/cloudflare-one/oauth`
+
+Disconnect Connect with Cloudflare.
+
+Revokes the OAuth refresh token at Cloudflare and forgets the tokens. The account id, team and anything set up through the connection stay; a stored API token takes over if there is one.
+
+Permission: `cfone:write`
+
+Response `200`:
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `ok` | true | yes |  |
+
+Errors: `400`, `401`, `403` (`{ "error", "message" }`).
+
+### `POST /api/v1/integrations/cloudflare-one/access-login`
+
+Add FlareID as a Zero Trust login method, with SCIM.
+
+Over the Cloudflare One connection: creates (or updates) the OIDC client Access signs in through, adds FlareID as an OpenID Connect login method in Zero Trust with SCIM provisioning on, and points a SCIM target named Cloudflare Access at it. Running it again converges: the client secret is rotated and handed to Cloudflare in the same step. Needs the account id, credential and team name. `scim` is `configured` when the SCIM target was (re)written, `kept` when Cloudflare returned no new secret and the existing target stays, `missing` when there is no secret and no target.
+
+Permission: `cfone:write`
+
+Response `200`:
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `ok` | true | yes |  |
+| `client_id` | string | yes |  |
+| `idp_id` | string | yes |  |
+| `created` | boolean | yes |  |
+| `scim` | "configured" \| "kept" \| "missing" | yes |  |
 
 Errors: `400`, `401`, `403` (`{ "error", "message" }`).
 

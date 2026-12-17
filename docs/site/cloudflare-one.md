@@ -4,11 +4,40 @@ Connect FlareID to your Cloudflare One (Zero Trust) account to share identity si
 
 For signing people in to Access applications, see [Cloudflare Access](cloudflare-access.md).
 
-## Connect
+## Connect with Cloudflare
+
+Sign in to Cloudflare and approve FlareID, instead of pasting an API token. FlareID finds the account and the Zero Trust team name, and keeps a refresh token, stored encrypted.
+
+The first time, register FlareID as an OAuth client in Cloudflare. Each FlareID needs its own, because the redirect URL is its hostname.
+
+1. In the Cloudflare dashboard, go to **Manage Account → OAuth clients → Create client**:
+   - **Response type:** Code
+   - **Grant type:** Authorization Code, Refresh Token
+   - **Token authentication method:** Client Secret POST
+   - **Redirect URL:** `https://<your FlareID>/admin/integrations/cf-one/oauth/callback`
+   - **Permissions:** Access: Apps and Policies (Read and Edit), Access: Groups (Edit), Access: Identity Providers (Edit), Access: Organizations, Identity Providers, and Groups (Edit), Access: SCIM Population (Edit), Zero Trust (Read and Edit), and Account Settings (Read).
+2. Copy the client ID and secret. In FlareID, go to **Integrations → Cloudflare One → Cloudflare OAuth client** and save them. You can set them instead as the Worker variables `CF_OAUTH_CLIENT_ID` and `CF_OAUTH_CLIENT_SECRET`, or with `PUT /api/v1/integrations/cloudflare-one/oauth-client`.
+3. Select **Connect with Cloudflare**, sign in, pick the account and approve.
+
+**Disconnect** revokes FlareID's access at Cloudflare. You can also remove it in Cloudflare.
+
+## Connect with an API token
 
 1. In the Cloudflare dashboard, create an API token with **Zero Trust: Edit** on the account.
 2. In FlareID, go to **Integrations → Cloudflare One**.
 3. Enter the **Account ID** and **API token**, and save.
+
+A saved token replaces a Connect with Cloudflare connection.
+
+## Set up sign-in to Zero Trust
+
+Once connected, with the team name set, **Set it up for me** on the same page adds FlareID as a Zero Trust login method:
+
+- It creates the OIDC app for Access in FlareID.
+- It adds FlareID as an OpenID Connect login method, with SCIM provisioning on.
+- It points a SCIM target named **Cloudflare Access** at that login method, so FlareID pushes users and groups to it.
+
+Running it again updates the login method and rotates its client secret. The API equivalent is `POST /api/v1/integrations/cloudflare-one/access-login`. You still choose which Access applications offer the login method; see [Cloudflare Access](cloudflare-access.md).
 
 ## List sync
 

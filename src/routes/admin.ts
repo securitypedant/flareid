@@ -39,7 +39,9 @@ import { catalogValuePlaceholders, getCatalogEntry, listCatalog, renderInstructi
 import { createUpstreamIdp, deleteUpstreamIdp, FederationError, getUpstreamIdp, idpConfig, listUpstreamIdps, oidcCallbackUrl, samlAcsUrl, samlSpEntityId, updateUpstreamIdp, upstreamJitGroups, type OidcIdpConfig, type UpstreamIdpInput, type UpstreamIdpRow } from "../lib/federation.js";
 import { SOCIAL_PROVIDERS, socialIssuer, socialMeta, socialProvider, type SocialProvider } from "../lib/social.js";
 import { campaignItems, closeCampaign, createCampaign, decideAccessRequest, decideCertItem, getAccessRequest, getCampaign, listAccessRequests, listCampaigns } from "../lib/access.js";
-import { ACCESS_APPS_SYNC_HOURS, accessAppHref, accessAppsSyncHours, accessJwtFor, cfOneReady, configureAccessApp, enabledListSyncs, flagUser, getCfOne, grantHints, LIST_SYNCS, listAccessApps, listSyncStatus, riskScoreFor, saveCfOne, setEnabledListSyncs, sweepWatchlist, syncAccessApps, syncLists, unflagUser, watchedUser, watchlist } from "../lib/cfone.js";
+import { cfOAuthClient, cfOAuthComplete, cfOAuthDisconnect, cfOAuthRedirectUri, cfOAuthStartUrl, CF_OAUTH_SCOPES, saveCfOAuthClient } from "../lib/cf-oauth.js";
+import { setupAccessLogin } from "../lib/cf-setup.js";
+import { ACCESS_APPS_SYNC_HOURS, accessAppHref, accessAppsSyncHours, accessJwtFor, cfOneClearCaches, cfOneReady, configureAccessApp, enabledListSyncs, flagUser, getCfOne, grantHints, LIST_SYNCS, listAccessApps, listSyncStatus, riskScoreFor, saveCfOne, setEnabledListSyncs, sweepWatchlist, syncAccessApps, syncLists, unflagUser, watchedUser, watchlist } from "../lib/cfone.js";
 import { drainSsfOutbox } from "../lib/ssf.js";
 import { getRateLimitPolicy } from "../lib/rate-limit.js";
 import { activeTurnstileSiteKey, getNewUserPasswordMode, getTurnstileConfig, isBreachedPasswordCheckEnabled, isMfaRequired } from "../lib/settings.js";
@@ -3559,6 +3561,10 @@ admin.get(CFONE, async (c) => {
   // Whether this very request carries an Access token (verified when the check is configured).
   const viaAccess = accessEnforced ? Boolean(await accessJwtFor(config!, c.req.raw)) : Boolean(c.req.header("Cf-Access-Jwt-Assertion"));
   const origin = c.env.ISSUER_URL || new URL(c.req.url).origin;
+  const oauthClient = await cfOAuthClient(c.env);
+  const viaOAuth = config?.auth === "oauth";
+  const loginIdp = (await getSetting(c.env, "cfone.login_idp_id")) ?? "";
+  const scimNote: Record<string, string> = { configured: "SCIM provisioning is on: FlareID now pushes users and groups to it.", kept: "The existing SCIM target was kept.", missing: "Cloudflare didn't return a SCIM secret, so SCIM isn't set up: generate one on the login method and add it under Integrations &rarr; SCIM." };
 
   return c.html(
     layout(
@@ -3568,7 +3574,36 @@ admin.get(CFONE, async (c) => {
       ${c.req.query("saved") ? successBanner("Saved.") : ""}
       ${c.req.query("synced") ? successBanner(`Sync ran: ${escapeHtml(c.req.query("synced")!)} list${c.req.query("synced") === "1" ? "" : "s"} updated${c.req.query("failed") ? `, ${escapeHtml(c.req.query("failed")!)} failed - see below` : ""}.`) : ""}
       ${c.req.query("apps_synced") ? successBanner(`Access applications synced: ${escapeHtml(c.req.query("apps_synced")!)} pulled${Number(c.req.query("apps_removed")) ? `, ${escapeHtml(c.req.query("apps_removed")!)} removed` : ""}.`) : ""}
+      ${c.req.query("connected") ? successBanner(`Connected to Cloudflare account ${escapeHtml(c.req.query("connected")!)}.`) : ""}
+      ${c.req.query("login_setup") ? successBanner(`FlareID ${c.req.query("login_setup") === "created" ? "was added as" : "was updated as"} a Zero Trust login method. ${scimNote[c.req.query("scim") ?? ""] ?? ""}`) : ""}
       ${c.req.query("error") ? `<p class="error">${escapeHtml(c.req.query("error") ?? "")}</p>` : ""}
+      ${cardSection(`
+        <div class="row between" style="margin:0 0 6px; align-items:flex-start;">
+          <h2 style="margin:0;">Connect with Cloudflare <span class="muted" style="font-weight:400;">(recommended)</span></h2>
+          <span class="badge badge-status ${viaOAuth && ready ? "badge-active" : "badge-neutral"}">${viaOAuth ? (ready ? "Connected" : "Needs reconnecting") : "Not connected"}</span>
+        </div>
+        <p class="muted">Sign in to Cloudflare and approve FlareID instead of pasting an API token. FlareID keeps a refresh token, sealed, and you can disconnect at any time here or under <strong>My Profile &rarr; Access management</strong> in Cloudflare.</p>
+        ${
+          viaOAuth
+            ? `<p>${ready ? `Connected to account <code>${escapeHtml(config!.accountId)}</code>${config!.team ? `, team <code>${escapeHtml(config!.team)}</code>` : ""}.` : "The connection stopped working (the refresh token was revoked or expired). Connect again."}</p>`
+            : ""
+        }
+        <div class="row" style="gap:8px; margin-bottom:14px;">
+          ${oauthClient ? `<form method="POST" action="${CFONE}/oauth/start" style="margin:0;"><button class="primary" type="submit">${viaOAuth ? "Reconnect" : "Connect with Cloudflare"}</button></form>` : ""}
+          ${viaOAuth ? `<form method="POST" action="${CFONE}/oauth/disconnect" style="margin:0;"><button type="submit">Disconnect</button></form>` : ""}
+        </div>
+        <details class="advanced"${oauthClient ? "" : " open"}>
+          <summary><strong>Cloudflare OAuth client</strong> ${oauthClient ? `<span class="muted">&mdash; ${oauthClient.fromEnv ? "set by the CF_OAUTH_CLIENT_ID / CF_OAUTH_CLIENT_SECRET variables" : `<code>${escapeHtml(oauthClient.clientId)}</code>`}</span>` : `<span class="muted">&mdash; needed once</span>`}</summary>
+          <p class="muted" style="margin-top:10px;">Create it in the Cloudflare dashboard under <strong>Manage Account &rarr; OAuth clients</strong>: response type <strong>Code</strong>, grants <strong>Authorization Code, Refresh Token</strong>, token authentication <strong>Client Secret POST</strong>, redirect URL <code>${escapeHtml(cfOAuthRedirectUri(origin))}</code>, and these scopes: ${CF_OAUTH_SCOPES.filter((s) => s !== "offline_access").map((s) => `<code>${s}</code>`).join(", ")}.</p>
+          <form method="POST" action="${CFONE}/oauth/client">
+            <div class="field-row">
+              <div><label for="oauth_client_id">Client ID</label><input type="text" id="oauth_client_id" name="oauth_client_id" value="${escapeHtml(oauthClient && !oauthClient.fromEnv ? oauthClient.clientId : "")}" autocomplete="off" /></div>
+              <div><label for="oauth_client_secret">Client secret</label><input type="password" id="oauth_client_secret" name="oauth_client_secret" value="" placeholder="${oauthClient && !oauthClient.fromEnv ? "Stored - leave blank to keep" : ""}" autocomplete="off" /></div>
+            </div>
+            <div class="form-actions end" style="margin:0;"><button type="submit">Save client</button></div>
+          </form>
+        </details>
+      `)}
       ${cardSection(`
         <h2>Sign in to Zero Trust with FlareID</h2>
         <p class="muted">To let people sign in to Access applications, Gateway and the Cloudflare One Client with their FlareID account and groups, add FlareID as a login method in Zero Trust. Nothing on this page is needed for that.</p>
@@ -3577,7 +3612,12 @@ admin.get(CFONE, async (c) => {
           <li>In the Zero Trust dashboard, go to <strong>Settings &rarr; Authentication &rarr; Login methods &rarr; Add new &rarr; OpenID Connect</strong> and paste them in. Its redirect URL (<code>https://&lt;team&gt;.cloudflareaccess.com/cdn-cgi/access/callback</code>) goes back into the FlareID app.</li>
           <li>Use FlareID on your Access applications, and match on <code>email</code> or the <code>groups</code> claim in policies.</li>
         </ol>
-        <p class="muted" style="margin-bottom:0;">Step by step: <a href="/docs/cloudflare-access" target="_blank" rel="noopener">Cloudflare Access guide</a>.</p>
+        <p class="muted">Step by step: <a href="/docs/cloudflare-access" target="_blank" rel="noopener">Cloudflare Access guide</a>.</p>
+        ${
+          ready && teamName
+            ? `<form method="POST" action="${CFONE}/login-setup" style="margin:0;"><p style="margin:0 0 8px;"><strong>Or let FlareID do it</strong> over the connection below: it creates the OIDC app, adds FlareID as a login method in team <code>${escapeHtml(teamName)}</code> and turns on SCIM so users and groups are pushed to Access.${loginIdp ? ` Already set up (login method <code>${escapeHtml(loginIdp)}</code>); running it again rotates the client secret and updates the login method.` : ""}</p><button class="primary" type="submit">${loginIdp ? "Update the login method" : "Set it up for me"}</button></form>`
+            : `<p class="muted" style="margin:0;">Connect your Zero Trust account below (with the team name) and FlareID can do these steps for you.</p>`
+        }
       `)}
 
       <form method="POST" action="${CFONE}">
@@ -3774,7 +3814,7 @@ admin.post(CFONE, async (c) => {
   // come through that Access application would lock everyone out of the
   // console - refuse instead. Clearing the fields is always allowed.
   if (body.access_logout === "1" && !team) return c.redirect(`${CFONE}?error=${encodeURIComponent("Signing people out of Cloudflare Access needs the Zero Trust team name.")}`, 302);
-  if (team && accessAud && !(await accessJwtFor({ ...((await getCfOne(c.env)) ?? { accountId: "", apiToken: "" }), team, accessAud }, c.req.raw))) {
+  if (team && accessAud && !(await accessJwtFor({ ...((await getCfOne(c.env)) ?? { accountId: "", apiToken: "", auth: "token" as const }), team, accessAud }, c.req.raw))) {
     return c.redirect(
       `${CFONE}?error=${encodeURIComponent(`Not saved: this request didn't come through the Access application with that AUD tag for team "${team}". Open the console through that Access application, then save again - otherwise everyone would be locked out of the console.`)}`,
       302
@@ -3795,6 +3835,61 @@ admin.post(CFONE, async (c) => {
     return c.redirect(`${CFONE}?error=${encodeURIComponent(e instanceof Error ? e.message : String(e))}`, 302);
   }
   return c.redirect(`${CFONE}?saved=1`, 302);
+});
+
+const cfErr = (e: unknown) => encodeURIComponent(e instanceof Error ? e.message : String(e));
+
+// "Connect with Cloudflare" (lib/cf-oauth.ts): the OAuth client registered in
+// the Cloudflare dashboard, then the authorisation round trip.
+admin.post(`${CFONE}/oauth/client`, async (c) => {
+  const body = await c.req.parseBody();
+  await saveCfOAuthClient(c.env, { clientId: String(body.oauth_client_id ?? ""), clientSecret: String(body.oauth_client_secret ?? "") });
+  await audit(consoleCtx(c), "cfone.oauth_client_saved", "cloudflare-one");
+  return c.redirect(`${CFONE}?saved=1`, 302);
+});
+
+admin.post(`${CFONE}/oauth/start`, async (c) => {
+  try {
+    return c.redirect(await cfOAuthStartUrl(c.env, c.env.ISSUER_URL, c.get("user").id), 302);
+  } catch (e) {
+    return c.redirect(`${CFONE}?error=${cfErr(e)}`, 302);
+  }
+});
+
+// Cloudflare sends the browser back here. A GET (it is a redirect), so it
+// checks the write permission itself; state ties it to the admin who started.
+admin.get(`${CFONE}/oauth/callback`, async (c) => {
+  if (!grants(c.get("access")?.perms ?? [], "cfone:write")) return c.redirect(`${CFONE}?error=${encodeURIComponent("Connecting Cloudflare needs permission to change the Cloudflare One integration.")}`, 302);
+  const denied = c.req.query("error");
+  if (denied) return c.redirect(`${CFONE}?error=${encodeURIComponent(`Cloudflare did not connect: ${c.req.query("error_description") || denied}`)}`, 302);
+  try {
+    const r = await cfOAuthComplete(c.env, c.env.ISSUER_URL, c.get("user").id, c.req.query("code") ?? "", c.req.query("state") ?? "");
+    cfOneClearCaches();
+    await audit(consoleCtx(c), "cfone.oauth_connected", "cloudflare-one", { account_id: r.accountId, team: r.team });
+    return c.redirect(`${CFONE}?connected=${encodeURIComponent(r.accountName || r.accountId)}`, 302);
+  } catch (e) {
+    return c.redirect(`${CFONE}?error=${cfErr(e)}`, 302);
+  }
+});
+
+admin.post(`${CFONE}/oauth/disconnect`, async (c) => {
+  await cfOAuthDisconnect(c.env);
+  cfOneClearCaches();
+  await audit(consoleCtx(c), "cfone.oauth_disconnected", "cloudflare-one");
+  return c.redirect(`${CFONE}?saved=1`, 302);
+});
+
+// One click: FlareID as a Zero Trust login method, with SCIM (lib/cf-setup.ts).
+admin.post(`${CFONE}/login-setup`, async (c) => {
+  const config = await getCfOne(c.env);
+  if (!cfOneReady(config)) return c.redirect(`${CFONE}?error=${encodeURIComponent("Connect your Zero Trust account first.")}`, 302);
+  try {
+    const r = await setupAccessLogin(c.env, config!, c.env.ISSUER_URL);
+    await audit(consoleCtx(c), "cfone.access_login_setup", "cloudflare-one", { ...r });
+    return c.redirect(`${CFONE}?login_setup=${r.created ? "created" : "updated"}&scim=${r.scim}`, 302);
+  } catch (e) {
+    return c.redirect(`${CFONE}?error=${cfErr(e)}`, 302);
+  }
 });
 
 admin.post(`${CFONE}/sync`, async (c) => {

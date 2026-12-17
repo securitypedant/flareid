@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "FlareID provisioning API",
-    "version": "4.23.1",
+    "version": "4.24.0",
     "description": "Everything the admin console does, without a browser. JSON in, JSON out; every mutation is audited against the token that made it. Each operation's `x-permission` names the permission it needs (see Permissions in docs/api.md): `<area>:read` or `<area>:write`, where write implies read, and `*` (an `admin` key) grants everything. The original scopes (`directory:read`, `directory:write`, `clients:write`, `settings:write`, `admin`) are shorthand for sets of permissions and keep working.",
     "license": {
       "name": "Apache-2.0",
@@ -2284,6 +2284,18 @@
             "type": "boolean",
             "description": "Whether an API token is stored; the token itself is never returned."
           },
+          "auth": {
+            "type": "string",
+            "enum": [
+              "token",
+              "oauth"
+            ],
+            "description": "How FlareID reaches Cloudflare: a pasted API token, or Connect with Cloudflare (OAuth, made in the console)."
+          },
+          "oauth_client_id": {
+            "type": "string",
+            "description": "The Cloudflare OAuth client used by Connect with Cloudflare; empty when none. Its secret is never returned."
+          },
           "lists": {
             "type": "array",
             "items": {
@@ -2373,6 +2385,8 @@
           "access_aud",
           "access_logout",
           "api_token_set",
+          "auth",
+          "oauth_client_id",
           "lists",
           "list_status",
           "watchlist",
@@ -17261,6 +17275,256 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/CloudflareOne"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request (`invalid_request`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing, unknown, revoked or expired token.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The token lacks the permission, or the action needs `*` (admin) because it touches an administrator.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/integrations/cloudflare-one/oauth-client": {
+      "put": {
+        "tags": [
+          "Cloudflare One"
+        ],
+        "summary": "Set the Cloudflare OAuth client for Connect with Cloudflare",
+        "description": "The OAuth client registered in the Cloudflare dashboard (Manage Account -> OAuth clients) with redirect URL `{issuer}/admin/integrations/cf-one/oauth/callback`. The connection itself is made in the console, because an administrator has to approve it on Cloudflare's consent screen. An omitted or empty `client_secret` keeps the stored one; an empty `client_id` removes the client. `CF_OAUTH_CLIENT_ID` / `CF_OAUTH_CLIENT_SECRET` variables on the Worker override it.",
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-permission": "cfone:write",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "client_id": {
+                    "type": "string"
+                  },
+                  "client_secret": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "client_id"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Success.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "ok": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    },
+                    "client_id": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "ok",
+                    "client_id"
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request (`invalid_request`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing, unknown, revoked or expired token.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The token lacks the permission, or the action needs `*` (admin) because it touches an administrator.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/integrations/cloudflare-one/oauth": {
+      "delete": {
+        "tags": [
+          "Cloudflare One"
+        ],
+        "summary": "Disconnect Connect with Cloudflare",
+        "description": "Revokes the OAuth refresh token at Cloudflare and forgets the tokens. The account id, team and anything set up through the connection stay; a stored API token takes over if there is one.",
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-permission": "cfone:write",
+        "responses": {
+          "200": {
+            "description": "Success.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "ok": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    }
+                  },
+                  "required": [
+                    "ok"
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request (`invalid_request`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing, unknown, revoked or expired token.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The token lacks the permission, or the action needs `*` (admin) because it touches an administrator.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/integrations/cloudflare-one/access-login": {
+      "post": {
+        "tags": [
+          "Cloudflare One"
+        ],
+        "summary": "Add FlareID as a Zero Trust login method, with SCIM",
+        "description": "Over the Cloudflare One connection: creates (or updates) the OIDC client Access signs in through, adds FlareID as an OpenID Connect login method in Zero Trust with SCIM provisioning on, and points a SCIM target named Cloudflare Access at it. Running it again converges: the client secret is rotated and handed to Cloudflare in the same step. Needs the account id, credential and team name. `scim` is `configured` when the SCIM target was (re)written, `kept` when Cloudflare returned no new secret and the existing target stays, `missing` when there is no secret and no target.",
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-permission": "cfone:write",
+        "responses": {
+          "200": {
+            "description": "Success.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "ok": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    },
+                    "client_id": {
+                      "type": "string"
+                    },
+                    "idp_id": {
+                      "type": "string"
+                    },
+                    "created": {
+                      "type": "boolean"
+                    },
+                    "scim": {
+                      "type": "string",
+                      "enum": [
+                        "configured",
+                        "kept",
+                        "missing"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "ok",
+                    "client_id",
+                    "idp_id",
+                    "created",
+                    "scim"
+                  ]
                 }
               }
             }

@@ -4,6 +4,30 @@ Notable changes to FlareID. This project follows [semantic
 versioning](https://semver.org/) from v1.0.0 onward; until then, minor versions
 may break things.
 
+## [4.24.0] - 2026-12-17
+
+### Added
+- **Connect with Cloudflare.** Integrations → Cloudflare One can connect to
+  the Zero Trust account through Cloudflare's OAuth instead of a pasted API
+  token. The administrator signs in to Cloudflare, picks the account and
+  approves FlareID. FlareID then finds the account ID and the team name
+  itself, and keeps a refresh token, stored encrypted, from which it mints
+  short-lived access tokens. It uses PKCE and a one-time state bound to the
+  admin who started the connection. **Disconnect** revokes the token at
+  Cloudflare. Each FlareID registers its own OAuth client in Cloudflare
+  (Manage Account → OAuth clients), saved in the console,
+  with `PUT /api/v1/integrations/cloudflare-one/oauth-client`, or as the
+  `CF_OAUTH_CLIENT_ID` / `CF_OAUTH_CLIENT_SECRET` Worker variables. Disconnect
+  is also `DELETE /api/v1/integrations/cloudflare-one/oauth`.
+- **Set it up for me.** With the account connected (either way) and the team
+  name set, one button, or `POST /api/v1/integrations/cloudflare-one/access-login`,
+  does three things. It creates the OIDC client Access signs in through,
+  adds FlareID as an OpenID Connect login method in Zero Trust with SCIM
+  provisioning on, and points a SCIM target named Cloudflare Access at it.
+  Re-running updates the login method and rotates the client secret.
+- `GET /api/v1/integrations/cloudflare-one` reports `auth` (`token` or
+  `oauth`) and `oauth_client_id`.
+
 ## [4.23.1] - 2026-12-17
 
 ### Fixed

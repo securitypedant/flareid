@@ -7,6 +7,7 @@ import { resolveGroupMemberUserIds } from "./groups.js";
 import type { GroupRow } from "./types.js";
 import { timed, recordEvent } from "./metrics.js";
 import { sealMaybe, unsealMaybe } from "./sealed.js";
+import { cfOAuthAccessToken } from "./cf-oauth.js";
 
 /**
  * Cloudflare One (Zero Trust) integrations.
@@ -42,6 +43,8 @@ export interface CfOneConfig {
   team: string;
   /** AUD tag of the Access application protecting /admin ("" = JWT check off). */
   accessAud: string;
+  /** How apiToken was obtained: a pasted API token, or "Connect with Cloudflare" (lib/cf-oauth.ts). */
+  auth: "token" | "oauth";
 }
 
 const cfOneCache = new Map<string, { config: CfOneConfig | null; at: number }>();
@@ -60,8 +63,10 @@ export async function getCfOne(env: Env): Promise<CfOneConfig | null> {
   const { results } = await env.DB.prepare("SELECT key, value FROM idp_settings WHERE key LIKE 'cfone.%'").all<{ key: string; value: string }>();
   const s = new Map(results.map((r) => [r.key, r.value]));
   const accountId = (s.get("cfone.account_id") ?? "").trim();
-  const apiToken = ((await unsealMaybe(env, s.get("cfone.api_token"))) ?? "").trim();
-  const config = accountId ? { accountId, apiToken, team: (s.get("cfone.team") ?? "").trim(), accessAud: (s.get("cfone.access_aud") ?? "").trim() } : null;
+  // An OAuth connection hands out its current (refreshed) access token in place of the pasted one.
+  const auth = s.get("cfone.auth") === "oauth" ? "oauth" : "token";
+  const apiToken = auth === "oauth" ? await cfOAuthAccessToken(env, s) : ((await unsealMaybe(env, s.get("cfone.api_token"))) ?? "").trim();
+  const config: CfOneConfig | null = accountId ? { accountId, apiToken, team: (s.get("cfone.team") ?? "").trim(), accessAud: (s.get("cfone.access_aud") ?? "").trim(), auth } : null;
   cfOneCache.set("c", { config, at: Date.now() });
   return config;
 }
@@ -94,8 +99,9 @@ export async function saveCfOne(env: Env, input: { accountId: string; apiToken?:
   ];
   // Sign-out chaining through Access's logout (lib/access-logout.ts); unset keeps the stored choice.
   if (input.accessLogout !== undefined) pairs.push(["cfone.access_logout", input.accessLogout ? "true" : "false"]);
-  // An empty token keeps the stored one, like the SCIM target secret.
-  if (input.apiToken) pairs.push(["cfone.api_token", await sealMaybe(env, input.apiToken)]);
+  // An empty token keeps the stored one, like the SCIM target secret. A pasted
+  // token is a choice of how to connect: it replaces an OAuth connection.
+  if (input.apiToken) pairs.push(["cfone.api_token", await sealMaybe(env, input.apiToken)], ["cfone.auth", "token"]);
   await env.DB.batch(pairs.map(([k, v]) => env.DB.prepare("INSERT INTO idp_settings (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at").bind(k, v, now)));
   cfOneCache.delete("c");
 }
@@ -105,7 +111,7 @@ export function cfOneReady(config: CfOneConfig | null): boolean {
   return Boolean(config && config.accountId && config.apiToken);
 }
 
-async function cfApi(env: Env, config: CfOneConfig, path: string, init: RequestInit = {}): Promise<{ success: boolean; result?: unknown; errors?: { message: string }[] }> {
+export async function cfApi(env: Env, config: CfOneConfig, path: string, init: RequestInit = {}): Promise<{ success: boolean; result?: unknown; errors?: { message: string }[] }> {
   const res = await timed(env, "cf.api", fetch(`${CF_API}${path}`, {
     ...init,
     headers: { Authorization: `Bearer ${config.apiToken}`, "Content-Type": "application/json", ...(init.headers ?? {}) },

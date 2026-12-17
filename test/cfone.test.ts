@@ -65,7 +65,7 @@ function stubCfApi(handler?: (url: URL, method: string, body?: any) => Response)
   return calls;
 }
 
-const CONFIG = { accountId: "acct-1", apiToken: "tok-1", team: "", accessAud: "" };
+const CONFIG = { accountId: "acct-1", apiToken: "tok-1", team: "", accessAud: "", auth: "token" as const };
 
 describe("device-cert posture", () => {
   it("deviceCertVerified reads request.cf.tlsClientAuth", () => {
