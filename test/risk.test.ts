@@ -1,9 +1,10 @@
-import { beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { SELF, env } from "cloudflare:test";
 import { apiCall, BASE, BOOTSTRAP, bootstrapInstance, resetDatabase } from "./helpers.js";
 import { createSession } from "../src/lib/sessions.js";
-import { cfOneClearCaches } from "../src/lib/cfone.js";
-import { addSignal, assess, assessSignIn, DEFAULT_RISK_SETTINGS, normalizeRiskSettings, recordSignal, riskClearCaches, simulateScenario } from "../src/lib/risk.js";
+import { cfOneClearCaches, saveCfOne } from "../src/lib/cfone.js";
+import { logAudit } from "../src/lib/audit.js";
+import { addSignal, assess, assessSignIn, checkIpReputation, DEFAULT_RISK_SETTINGS, normalizeRiskSettings, pollAccessDenials, pollGatewayBlocks, recordSignal, riskClearCaches, riskSourceStatus, simulateScenario } from "../src/lib/risk.js";
 
 beforeEach(async () => {
   await resetDatabase();
@@ -162,5 +163,107 @@ describe("manual risk, history and the API", () => {
     await expect(requestAccess(ctx, { type: "group", id: g.body.id }, "need it")).rejects.toThrow(/paused/);
     await apiCall("/api/v1/users/ada/risk", { token: apiKey, method: "DELETE" });
     await expect(requestAccess(ctx, { type: "group", id: g.body.id }, "need it")).resolves.toBeTruthy();
+  });
+});
+
+const realFetch = globalThis.fetch.bind(globalThis);
+/** Answers api.cloudflare.com with the handler; everything else goes through. */
+function stubCf(handler: (url: URL, body: any) => unknown) {
+  const calls: string[] = [];
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = new URL(typeof input === "string" ? input : input instanceof URL ? input.href : input.url);
+    if (url.hostname !== "api.cloudflare.com") return realFetch(input as RequestInfo, init);
+    calls.push(url.pathname + url.search);
+    return Response.json(handler(url, init?.body ? JSON.parse(String(init.body)) : undefined));
+  });
+  return calls;
+}
+const eventsOf = async (id: number) => (await env.DB.prepare("SELECT signal, detail FROM risk_events WHERE user_id = ? ORDER BY id").bind(id).all<{ signal: string; detail: string }>()).results;
+const upnOf = async (id: number) => (await env.DB.prepare("SELECT upn FROM users WHERE id = ?").bind(id).first<{ upn: string }>())!.upn;
+
+describe("phase 2 signals", () => {
+  afterEach(() => vi.restoreAllMocks());
+  const CF = { accountId: "acct-1", apiToken: "tok-1", team: "", accessAud: "" };
+
+  it("a risky IP from Cloudflare Intel adds a signal, cached per IP", async () => {
+    const { apiKey } = await bootstrapInstance();
+    const id = await seed(apiKey, "ada");
+    await saveCfOne(env, CF);
+    const calls = stubCf(() => ({ success: true, errors: [], result: [{ ip: "203.0.113.9", risk_types: [{ id: 1, name: "Anonymizer" }] }] }));
+    await checkIpReputation(env, id, "203.0.113.9");
+    await checkIpReputation(env, id, "203.0.113.9");
+    expect(calls.filter((c) => c.includes("/intel/ip?ipv4=203.0.113.9"))).toHaveLength(1);
+    const ev = await eventsOf(id);
+    expect(ev.map((e) => e.signal)).toEqual(["ip_reputation"]);
+    expect(ev[0]!.detail).toContain("Anonymizer");
+    expect((await riskSourceStatus(env)).ip_reputation?.ok).toBe(true);
+  });
+
+  it("a failing Intel lookup never blocks and records why", async () => {
+    const { apiKey } = await bootstrapInstance();
+    const id = await seed(apiKey, "ada");
+    await saveCfOne(env, CF);
+    stubCf(() => ({ success: false, errors: [{ message: "Authentication error" }] }));
+    await checkIpReputation(env, id, "2001:db8::1");
+    expect(await eventsOf(id)).toEqual([]);
+    expect((await riskSourceStatus(env)).ip_reputation).toMatchObject({ ok: false, message: "Authentication error" });
+  });
+
+  it("repeated Access denials fire once the count is reached", async () => {
+    const { apiKey } = await bootstrapInstance();
+    const id = await seed(apiKey, "ada");
+    const upn = await upnOf(id);
+    await saveCfOne(env, CF);
+    const deny = (n: number) => Array.from({ length: n }, () => ({ allowed: false, user_email: upn.toUpperCase(), ip_address: "198.51.100.4", app_domain: "wiki.example.com", created_at: new Date().toISOString() }));
+    const calls = stubCf(() => ({ success: true, errors: [], result: [...deny(3), { allowed: true, user_email: upn }] }));
+    expect(await pollAccessDenials(env)).toBe(1);
+    expect(calls[0]).toContain("/access/logs/access_requests?since=");
+    const ev = await eventsOf(id);
+    expect(ev.map((e) => e.signal)).toEqual(["access_denied"]);
+    expect(ev[0]!.detail).toContain("wiki.example.com");
+    expect((await riskSourceStatus(env)).access_denied).toMatchObject({ ok: true, message: "3 denied attempts read" });
+  });
+
+  it("Gateway blocks per person over the window fire at the count; redacted emails say what's missing", async () => {
+    const { apiKey } = await bootstrapInstance();
+    const id = await seed(apiKey, "ada");
+    const upn = await upnOf(id);
+    await saveCfOne(env, CF);
+    let groups = [{ dimensions: { email: upn }, sum: { queries: 15 } }, { dimensions: { email: upn }, sum: { queries: 10 } }, { dimensions: { email: "nobody@else.test" }, sum: { queries: 99 } }];
+    let seen: any;
+    stubCf((url, body) => {
+      seen = body;
+      return { data: { viewer: { accounts: [{ cf1GatewayDns1hGroups: groups }] } }, errors: null };
+    });
+    expect(await pollGatewayBlocks(env)).toBe(1);
+    expect(seen.query).toContain("cf1GatewayDns1hGroups");
+    expect(seen.variables.accountTag).toBe("acct-1");
+    expect((await eventsOf(id))[0]!.detail).toContain("25 DNS lookups");
+    groups = [{ dimensions: { email: "REDACTED" }, sum: { queries: 50 } }];
+    await pollGatewayBlocks(env);
+    expect((await riskSourceStatus(env)).gateway_blocks).toMatchObject({ ok: false });
+    expect((await riskSourceStatus(env)).gateway_blocks!.message).toContain("PII");
+  });
+
+  it("a sign-in method change soon after a risky sign-in is the takeover pattern", async () => {
+    const { apiKey } = await bootstrapInstance();
+    const id = await seed(apiKey, "ada");
+    const bob = await seed(apiKey, "bob");
+    const actor = (uid: number) => ({ id: uid, upn: "x" });
+    await logAudit(env, actor(bob), "user.passkey_added", "bob");
+    expect(await eventsOf(bob)).toEqual([]);
+    await addSignal(env, id, "new_country", { detail: "SG" });
+    await logAudit(env, actor(id), "user.password_changed_self", "ada");
+    const ev = await eventsOf(id);
+    expect(ev.map((e) => e.signal)).toEqual(["new_country", "takeover_pattern"]);
+    expect(ev[1]!.detail).toContain("Password changed within 24 hours of a risky sign-in (new country)");
+  });
+
+  it("a sign-in after a long gap is a dormant account", async () => {
+    const { apiKey } = await bootstrapInstance();
+    const id = await seed(apiKey, "ada");
+    await env.DB.prepare("INSERT INTO sign_in_geo (user_id, at, ip, country, device) VALUES (?, ?, '203.0.113.1', 'GB', 'x')").bind(id, new Date(Date.now() - 120 * 86_400_000).toISOString()).run();
+    const a = await assessSignIn(env, id, new Request(BASE, { headers: { "User-Agent": "UA-1", "CF-Connecting-IP": "203.0.113.2" }, cf: { country: "GB" } } as RequestInit));
+    expect(a!.reasons.map((r) => r.signal)).toContain("dormant_account");
   });
 });

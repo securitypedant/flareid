@@ -61,9 +61,14 @@ export type SignalKey =
   | "breached_password"
   | "account_report"
   | "shared_signal"
-  | "cloudflare_risk";
+  | "cloudflare_risk"
+  | "ip_reputation"
+  | "access_denied"
+  | "gateway_blocks"
+  | "takeover_pattern"
+  | "dormant_account";
 
-type ParamKey = "count" | "windowMinutes" | "longCount" | "longWindowHours" | "days" | "speedKmh" | "accounts";
+type ParamKey = "count" | "windowMinutes" | "windowHours" | "longCount" | "longWindowHours" | "days" | "speedKmh" | "accounts";
 
 export interface SignalSetting {
   enabled: boolean;
@@ -74,6 +79,7 @@ export interface SignalSetting {
   floor: RiskLevel;
   count?: number;
   windowMinutes?: number;
+  windowHours?: number;
   longCount?: number;
   longWindowHours?: number;
   days?: number;
@@ -214,6 +220,52 @@ export const SIGNALS: SignalDef[] = [
     source: "Cloudflare",
     params: [],
     defaults: off(0),
+  },
+  {
+    key: "ip_reputation",
+    label: "Risky IP address",
+    description: "Cloudflare's threat intelligence lists the sign-in IP as risky: an anonymiser, botnet, malware or similar. Needs the Cloudflare One connection with Intel Read.",
+    source: "Cloudflare",
+    params: [],
+    defaults: off(30),
+  },
+  {
+    key: "access_denied",
+    label: "Denied by Cloudflare Access",
+    description: "Cloudflare Access refused this person repeatedly - blocked by policy, wrong country or device. Read from the Access authentication logs every hour.",
+    source: "Cloudflare",
+    params: [
+      { key: "count", label: "Denials", min: 1, max: 1000 },
+      { key: "windowMinutes", label: "within minutes", min: 5, max: 1440 },
+    ],
+    defaults: off(20, { count: 3, windowMinutes: 60 }),
+  },
+  {
+    key: "gateway_blocks",
+    label: "Blocked by Gateway",
+    description: "Cloudflare Gateway blocked many DNS lookups from this person's devices (malware, phishing, or anything your policies block). Read from Gateway analytics every hour; needs Account Analytics Read and Zero Trust PII Read.",
+    source: "Cloudflare",
+    params: [
+      { key: "count", label: "Blocked lookups", min: 1, max: 100000 },
+      { key: "windowHours", label: "within hours", min: 1, max: 72 },
+    ],
+    defaults: off(15, { count: 20, windowHours: 24 }),
+  },
+  {
+    key: "takeover_pattern",
+    label: "Account-takeover pattern",
+    description: "The password, a second factor or a passkey changed soon after a risky sign-in (new country or device, impossible travel, Tor, hosting network, risky IP, spraying or failed codes).",
+    source: "FlareID",
+    params: [{ key: "windowHours", label: "Within hours", min: 1, max: 168 }],
+    defaults: off(40, { sticky: true, windowHours: 24 }),
+  },
+  {
+    key: "dormant_account",
+    label: "Dormant account active again",
+    description: "A sign-in after a long time without one.",
+    source: "FlareID",
+    params: [{ key: "days", label: "No sign-in for days", min: 7, max: 365 }],
+    defaults: off(20, { days: 90 }),
   },
 ];
 
@@ -649,6 +701,11 @@ export async function assessSignIn(env: Env, userId: number, request: Request, o
   // new sign-in: same browser and address within minutes - just recalculate.
   const lastSeen = (await env.DB.prepare("SELECT at, ip, device FROM sign_in_geo WHERE user_id = ? ORDER BY at DESC LIMIT 1").bind(userId).first<{ at: string; ip: string | null; device: string | null }>());
   if (lastSeen && lastSeen.ip === ip && lastSeen.device === (device || null) && Date.now() - Date.parse(lastSeen.at) < 10 * 60_000) return applyRisk(env, userId, { cause: "sign-in", ...opts });
+  const dormantDays = s.signals.dormant_account.days ?? 90;
+  if (lastSeen && Date.now() - Date.parse(lastSeen.at) > dormantDays * 86_400_000) {
+    await addSignal(env, userId, "dormant_account", { ip, detail: `First sign-in since ${lastSeen.at.slice(0, 10)} (over ${dormantDays} days)` });
+  }
+  if (ip && s.signals.ip_reputation.enabled) await checkIpReputation(env, userId, ip).catch(() => undefined);
 
   if (cf.country && cf.country !== "T1" && prior.length) {
     const seen = within(s.signals.new_country.days ?? 90);
@@ -708,6 +765,208 @@ export async function importCloudflareRisk(env: Env, userId: number): Promise<vo
       .bind(userId, s.signals.cloudflare_risk.points, mapped, `Cloudflare Zero Trust rates this person ${score.level}`, new Date().toISOString())
       .run();
   }
+}
+
+// ---------------------------------------------------------------------------
+// Cloudflare sources (phase 2): IP reputation, Access denials, Gateway blocks
+// ---------------------------------------------------------------------------
+
+export interface SourceStatus {
+  at: string;
+  ok: boolean;
+  message: string;
+}
+
+async function setSourceStatus(env: Env, key: string, ok: boolean, message: string): Promise<void> {
+  await setSetting(env, `risk.source.${key}`, JSON.stringify({ at: new Date().toISOString(), ok, message: message.slice(0, 300) }));
+}
+
+export async function riskSourceStatus(env: Env): Promise<Record<string, SourceStatus | null>> {
+  const out: Record<string, SourceStatus | null> = {};
+  for (const k of ["ip_reputation", "access_denied", "gateway_blocks"]) {
+    try {
+      out[k] = JSON.parse((await getSetting(env, `risk.source.${k}`)) ?? "null") as SourceStatus | null;
+    } catch {
+      out[k] = null;
+    }
+  }
+  return out;
+}
+
+async function cfReady(env: Env) {
+  const { getCfOne, cfOneReady } = await import("./cfone.js");
+  const config = await getCfOne(env);
+  return cfOneReady(config) ? config! : null;
+}
+
+/**
+ * Cloudflare threat intelligence on the sign-in IP (GET intel/ip): any risk
+ * type - anonymiser, botnet, malware... - is the signal. Cached per IP for a
+ * day, and given 1.5 seconds: a slow or failing lookup never holds up a
+ * sign-in, it just doesn't count.
+ */
+export async function checkIpReputation(env: Env, userId: number, ip: string): Promise<void> {
+  const config = await cfReady(env);
+  if (!config) return;
+  const cacheKey = `risk:intel:${ip}`;
+  let risks: string[] | null = null;
+  const cached = await env.SESSIONS_KV.get(cacheKey);
+  if (cached !== null) risks = JSON.parse(cached) as string[];
+  else {
+    const param = ip.includes(":") ? "ipv6" : "ipv4";
+    try {
+      const res = await fetch(`https://api.cloudflare.com/client/v4/accounts/${config.accountId}/intel/ip?${param}=${encodeURIComponent(ip)}`, { headers: { Authorization: `Bearer ${config.apiToken}` }, signal: AbortSignal.timeout(1500) });
+      const body = (await res.json().catch(() => ({}))) as { success?: boolean; result?: { risk_types?: { name?: string }[] }[]; errors?: { message: string }[] };
+      if (!res.ok || !body.success) throw new Error(body.errors?.map((e) => e.message).join("; ") || `HTTP ${res.status}`);
+      risks = (body.result ?? []).flatMap((r) => (r.risk_types ?? []).map((t) => t.name ?? "")).filter(Boolean);
+      await env.SESSIONS_KV.put(cacheKey, JSON.stringify(risks), { expirationTtl: 86_400 });
+      await setSourceStatus(env, "ip_reputation", true, "Looked up at sign-in");
+    } catch (e) {
+      await setSourceStatus(env, "ip_reputation", false, e instanceof Error ? e.message : String(e));
+      return;
+    }
+  }
+  if (risks?.length) await addSignal(env, userId, "ip_reputation", { ip, detail: `Cloudflare lists ${ip} as ${[...new Set(risks)].join(", ")}`, dedupeMinutes: 24 * 60 });
+}
+
+async function userIdsByEmail(env: Env, emails: string[]): Promise<Map<string, number>> {
+  if (!emails.length) return new Map();
+  const { results } = await env.DB.prepare("SELECT id, lower(upn) AS upn FROM users WHERE lower(upn) IN (SELECT lower(value) FROM json_each(?))").bind(JSON.stringify(emails)).all<{ id: number; upn: string }>();
+  return new Map(results.map((r) => [r.upn, r.id]));
+}
+
+/**
+ * Access authentication logs since the last poll: denied attempts counted per
+ * person (in rate_limits, like failed passwords); reaching the count within
+ * the window fires the signal. Does not recalculate - the sweep does.
+ */
+export async function pollAccessDenials(env: Env): Promise<number> {
+  const s = await getRiskSettings(env);
+  const cfg = s.signals.access_denied;
+  if (!cfg.enabled) return 0;
+  const config = await cfReady(env);
+  if (!config) return 0;
+  const until = new Date();
+  // Resume from the last poll, but never reach back more than a day (after a pause, or the first time).
+  const floor = new Date(until.getTime() - 86_400_000).toISOString();
+  const saved = (await getSetting(env, "risk.access_logs_since")) || new Date(until.getTime() - 3_600_000).toISOString();
+  const since = saved < floor ? floor : saved;
+  const { cfApi } = await import("./cfone.js");
+  try {
+    const q = new URLSearchParams({ since, until: until.toISOString(), limit: "1000", direction: "asc" });
+    const body = await cfApi(env, config, `/accounts/${config.accountId}/access/logs/access_requests?${q}`);
+    const all = (body.result as { allowed?: boolean; user_email?: string; ip_address?: string; app_domain?: string; created_at?: string }[] | undefined) ?? [];
+    const rows = all.filter((r) => r.allowed === false && r.user_email);
+    const ids = await userIdsByEmail(env, [...new Set(rows.map((r) => r.user_email!.toLowerCase()))]);
+    let fired = 0;
+    for (const r of rows) {
+      const uid = ids.get(r.user_email!.toLowerCase());
+      if (!uid) continue;
+      if (await recordRateAttempt(env, `risk:acc:${uid}`, (cfg.count ?? 3) - 1, cfg.windowMinutes ?? 60)) {
+        if (await addSignal(env, uid, "access_denied", { ip: r.ip_address ?? null, detail: `Cloudflare Access denied ${cfg.count}+ attempts within ${cfg.windowMinutes} minutes (latest: ${r.app_domain ?? "an application"})`, dedupeMinutes: cfg.windowMinutes })) fired++;
+      }
+    }
+    // A full page means more remain: carry on from the last row next time.
+    const last = all.length >= 1000 ? all[all.length - 1]?.created_at : undefined;
+    await setSetting(env, "risk.access_logs_since", last ?? until.toISOString());
+    await setSourceStatus(env, "access_denied", true, `${rows.length} denied attempt${rows.length === 1 ? "" : "s"} read`);
+    return fired;
+  } catch (e) {
+    await setSourceStatus(env, "access_denied", false, e instanceof Error ? e.message : String(e));
+    return 0;
+  }
+}
+
+/**
+ * Gateway DNS blocks per person over the signal's window, from the GraphQL
+ * Analytics API (the hourly CF1 Gateway DNS rollup, grouped by email - which
+ * needs Zero Trust PII Read, or every email comes back "REDACTED").
+ */
+export async function pollGatewayBlocks(env: Env): Promise<number> {
+  const s = await getRiskSettings(env);
+  const cfg = s.signals.gateway_blocks;
+  if (!cfg.enabled) return 0;
+  const config = await cfReady(env);
+  if (!config) return 0;
+  const hours = cfg.windowHours ?? 24;
+  const until = new Date();
+  const since = new Date(until.getTime() - hours * 3_600_000);
+  const query = `query($accountTag: string!, $since: Time!, $until: Time!) {
+    viewer { accounts(filter: { accountTag: $accountTag }) {
+      cf1GatewayDns1hGroups(limit: 5000, filter: { datetime_geq: $since, datetime_lt: $until, resolverDecision_in: ["blockedRule", "blockedByQueryName", "blockedByCategory"] }) {
+        dimensions { email }
+        sum { queries }
+      }
+    } }
+  }`;
+  try {
+    const res = await fetch("https://api.cloudflare.com/client/v4/graphql", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${config.apiToken}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ query, variables: { accountTag: config.accountId, since: since.toISOString(), until: until.toISOString() } }),
+      signal: AbortSignal.timeout(8000),
+    });
+    const body = (await res.json().catch(() => ({}))) as { data?: { viewer?: { accounts?: { cf1GatewayDns1hGroups?: { dimensions?: { email?: string }; sum?: { queries?: number } }[] }[] } }; errors?: { message: string }[] | null };
+    if (!res.ok || body.errors?.length) throw new Error(body.errors?.map((e) => e.message).join("; ") || `HTTP ${res.status}`);
+    const groups = body.data?.viewer?.accounts?.[0]?.cf1GatewayDns1hGroups ?? [];
+    const perEmail = new Map<string, number>();
+    let redacted = false;
+    for (const g of groups) {
+      const email = (g.dimensions?.email ?? "").toLowerCase();
+      if (!email || email === "redacted") {
+        redacted ||= email === "redacted";
+        continue;
+      }
+      perEmail.set(email, (perEmail.get(email) ?? 0) + (g.sum?.queries ?? 0));
+    }
+    const ids = await userIdsByEmail(env, [...perEmail.keys()]);
+    let fired = 0;
+    for (const [email, n] of perEmail) {
+      const uid = ids.get(email);
+      if (uid && n >= (cfg.count ?? 20) && (await addSignal(env, uid, "gateway_blocks", { detail: `Gateway blocked ${n} DNS lookups in the last ${hours} hours`, dedupeMinutes: hours * 60 }))) fired++;
+    }
+    await setSourceStatus(env, "gateway_blocks", !redacted, redacted ? "Emails came back REDACTED - the connection needs Zero Trust PII Read (reconnect Cloudflare)" : `${perEmail.size} ${perEmail.size === 1 ? "person" : "people"} with blocked lookups`);
+    return fired;
+  } catch (e) {
+    await setSourceStatus(env, "gateway_blocks", false, e instanceof Error ? e.message : String(e));
+    return 0;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// The account-takeover pattern
+// ---------------------------------------------------------------------------
+
+/** Audit actions that change how someone signs in - the second half of a takeover. */
+export const TAKEOVER_ACTIONS = new Map([
+  ["user.password_changed_self", "Password changed"],
+  ["user.password_reset_completed", "Password reset"],
+  ["user.passkey_added", "Passkey added"],
+  ["user.passkey_removed", "Passkey removed"],
+  ["user.mfa_enrolled_passkey", "Passkey enrolled as second factor"],
+  ["user.mfa_enabled", "Authenticator app enrolled"],
+  ["user.mfa_disabled", "Authenticator app removed"],
+  ["user.email_otp_enabled", "Email codes turned on"],
+  ["user.email_otp_disabled", "Email codes turned off"],
+  ["user.security_questions_enabled", "Security questions set"],
+  ["user.security_questions_changed", "Security questions changed"],
+  ["user.mfa_backup_codes_regenerated", "Backup codes regenerated"],
+]);
+
+/** The first half: signals that make a sign-in risky. */
+const RISKY_SIGN_IN = ["new_country", "impossible_travel", "anonymizer", "hosting_network", "new_device", "ip_reputation", "password_spray", "success_after_failures", "failed_mfa", "dormant_account"];
+
+/** Called for a TAKEOVER_ACTIONS audit entry: fires when the change follows a risky sign-in within the window (resolved or not - the change itself may have resolved them). */
+export async function noteAccountChange(env: Env, userId: number | null, upn: string | undefined, action: string): Promise<void> {
+  const cfg = (await getRiskSettings(env)).signals.takeover_pattern;
+  if (!cfg.enabled) return;
+  const id = userId ?? (upn ? (await env.DB.prepare("SELECT id FROM users WHERE upn = ?").bind(upn).first<{ id: number }>())?.id : undefined);
+  if (!id) return;
+  const since = new Date(Date.now() - (cfg.windowHours ?? 24) * 3_600_000).toISOString();
+  const risky = await env.DB.prepare(`SELECT signal, detail FROM risk_events WHERE user_id = ? AND at > ? AND signal IN (SELECT value FROM json_each(?)) ORDER BY at DESC LIMIT 1`).bind(id, since, JSON.stringify(RISKY_SIGN_IN)).first<{ signal: string; detail: string }>();
+  if (!risky) return;
+  const what = TAKEOVER_ACTIONS.get(action) ?? action;
+  await recordSignal(env, id, "takeover_pattern", { detail: `${what} within ${cfg.windowHours} hours of a risky sign-in (${SIGNAL_BY_KEY.get(risky.signal as SignalKey)?.label.toLowerCase() ?? risky.signal})`, dedupeMinutes: 60 });
 }
 
 // ---------------------------------------------------------------------------
@@ -853,6 +1112,9 @@ export async function sweepRisk(env: Env): Promise<{ recalculated: number }> {
     env.DB.prepare("DELETE FROM risk_history WHERE at < ?").bind(new Date(Date.now() - Math.max(s.retentionDays, 365) * 86_400_000).toISOString()),
     env.DB.prepare("DELETE FROM sign_in_geo WHERE at < ?").bind(new Date(Date.now() - 365 * 86_400_000).toISOString()),
   ]);
+  // Cloudflare's hourly sources land as signals first, so the recalculation below sees them.
+  await pollAccessDenials(env).catch(() => undefined);
+  await pollGatewayBlocks(env).catch(() => undefined);
   const { results } = await env.DB.prepare(
     `SELECT id FROM users WHERE status = 'active' AND (risk_level != 'none' OR id IN (SELECT user_id FROM risk_events WHERE resolved_at IS NULL) OR id IN (SELECT user_id FROM risk_manual)) LIMIT 2000`
   ).all<{ id: number }>();

@@ -11,6 +11,7 @@ import {
   normalizeRiskSettings,
   previewRiskSettings,
   removeManualRisk,
+  riskSourceStatus,
   saveRiskSettings,
   setManualRisk,
   SIGNALS,
@@ -49,8 +50,8 @@ function assertNotSelf(c: ApiContext, userId: number) {
 }
 
 defineRoute(
-  { method: "get", path: "/api/v1/security/risk", tag: "Risk", permission: "security:read", summary: "Read the risk engine's settings", description: "The settings document, plus the catalogue of signals (what each measures, its source and its parameters).", response: z.object({ settings: Settings, signals: z.array(z.object({ key: z.string(), label: z.string(), description: z.string(), source: z.string(), params: z.array(z.object({ key: z.string(), label: z.string(), min: z.number(), max: z.number() })) })) }) },
-  async (c) => c.json({ settings: (await getRiskSettings(c.env)) as unknown as Record<string, unknown>, signals: SIGNALS.map((s) => ({ key: s.key, label: s.label, description: s.description, source: s.source, params: s.params })) })
+  { method: "get", path: "/api/v1/security/risk", tag: "Risk", permission: "security:read", summary: "Read the risk engine's settings", description: "The settings document, plus the catalogue of signals (what each measures, its source and its parameters).", response: z.object({ settings: Settings, signals: z.array(z.object({ key: z.string(), label: z.string(), description: z.string(), source: z.string(), params: z.array(z.object({ key: z.string(), label: z.string(), min: z.number(), max: z.number() })) })), sources: z.record(z.string(), z.object({ at: z.string(), ok: z.boolean(), message: z.string() }).nullable()).describe("The last read of each Cloudflare source (IP reputation, Access denials, Gateway blocks), or null before the first.") }) },
+  async (c) => c.json({ settings: (await getRiskSettings(c.env)) as unknown as Record<string, unknown>, signals: SIGNALS.map((s) => ({ key: s.key, label: s.label, description: s.description, source: s.source, params: s.params })), sources: await riskSourceStatus(c.env) })
 );
 
 defineRoute(

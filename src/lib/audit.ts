@@ -19,6 +19,12 @@ export async function logAudit(
   request?: Request
 ): Promise<void> {
   await insertAudit(env, actor, action, target, details, request ? getClientIp(request) : null, request?.headers.get("User-Agent") ?? null);
+  // A change to how someone signs in may be the second half of an account
+  // takeover: the risk engine checks it against recent risky sign-ins.
+  if (action.startsWith("user.")) {
+    const { TAKEOVER_ACTIONS, noteAccountChange } = await import("./risk.js");
+    if (TAKEOVER_ACTIONS.has(action)) await noteAccountChange(env, actor?.id ?? null, target, action).catch(() => undefined);
+  }
 }
 
 /**

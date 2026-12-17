@@ -4,7 +4,7 @@ Generated from the route definitions by `npm run docs:api`; do not edit by hand.
 The same document is served by every deployment at `GET /api/v1/openapi.json` (no token needed), and is in [openapi.json](openapi.json).
 See [api.md](api.md) for authentication, permissions and worked examples.
 
-API version 4.25.1.
+API version 4.26.0.
 
 ## Contents
 
@@ -5278,6 +5278,7 @@ Response `200`:
 |---|---|---|---|
 | `settings` | RiskSettings | yes | The engine's settings document: halfLifeHours, thresholds {low, medium, high}, holdHigh, retentionDays, hostingAsns, cfMap, signals {key: {enabled, points, sticky, floor, ...parameters}}, levels {low\|medium\|high: {signIn, revokeSessions, requestAccess, console, personalTokens}}. Omitted fields keep their current value. |
 | `signals` | object[] | yes |  |
+| `sources` | map of object \| null | yes | The last read of each Cloudflare source (IP reputation, Access denials, Gateway blocks), or null before the first. |
 
 Errors: `400`, `401`, `403` (`{ "error", "message" }`).
 

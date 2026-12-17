@@ -41,7 +41,7 @@ import { SOCIAL_PROVIDERS, socialIssuer, socialMeta, socialProvider, type Social
 import { campaignItems, closeCampaign, createCampaign, decideAccessRequest, decideCertItem, getAccessRequest, getCampaign, listAccessRequests, listCampaigns } from "../lib/access.js";
 import { cfOAuthClient, cfOAuthComplete, cfOAuthDisconnect, cfOAuthRedirectUri, cfOAuthStartUrl, CF_OAUTH_SCOPES, saveCfOAuthClient } from "../lib/cf-oauth.js";
 import { setupAccessLogin } from "../lib/cf-setup.js";
-import { ensureRiskGroups, getRiskSettings, normalizeRiskSettings, previewRiskSettings, RATED_LEVELS, saveRiskSettings, SIGNAL_BY_KEY, SIGNALS as RISK_SIGNALS, simulateScenario, superAdminsLockedOut, sweepRisk, usersAtRisk, type RiskSettings, type ScenarioStep, type SignalKey, clearRisk, isRiskLevel, levelLabel, removeManualRisk, RISK_LEVELS, riskPolicyFor, setManualRisk, userRiskHistory, userRiskView, type RiskHistoryItem, type RiskLevel, type UserRiskView } from "../lib/risk.js";
+import { ensureRiskGroups, getRiskSettings, normalizeRiskSettings, riskSourceStatus, previewRiskSettings, RATED_LEVELS, saveRiskSettings, SIGNAL_BY_KEY, SIGNALS as RISK_SIGNALS, simulateScenario, superAdminsLockedOut, sweepRisk, usersAtRisk, type RiskSettings, type ScenarioStep, type SignalKey, clearRisk, isRiskLevel, levelLabel, removeManualRisk, RISK_LEVELS, riskPolicyFor, setManualRisk, userRiskHistory, userRiskView, type RiskHistoryItem, type RiskLevel, type UserRiskView } from "../lib/risk.js";
 import { ACCESS_APPS_SYNC_HOURS, accessAppHref, accessAppsSyncHours, accessJwtFor, cfOneClearCaches, cfOneReady, configureAccessApp, enabledListSyncs, flagUser, getCfOne, grantHints, LIST_SYNCS, listAccessApps, listSyncStatus, riskScoreFor, saveCfOne, setEnabledListSyncs, sweepWatchlist, syncAccessApps, syncLists, unflagUser, watchedUser, watchlist } from "../lib/cfone.js";
 import { drainSsfOutbox } from "../lib/ssf.js";
 import { getRateLimitPolicy } from "../lib/rate-limit.js";
@@ -6765,6 +6765,7 @@ async function riskEnginePage(c: Context<{ Bindings: Env }>, s: RiskSettings, x:
   await ensureRiskGroups(c.env).catch(() => undefined);
   const atRisk = await usersAtRisk(c.env, 200);
   const cf = await getCfOne(c.env);
+  const sources = await riskSourceStatus(c.env);
   const sel = (name: string, value: string, opts: [string, string][]) => `<select name="${name}" style="margin:0;">${opts.map(([k, l]) => `<option value="${k}"${k === value ? " selected" : ""}>${l}</option>`).join("")}</select>`;
   const chk = (name: string, on: boolean, label = "") => `<label class="check-row" style="margin:0;"><input type="checkbox" name="${name}" value="1"${on ? " checked" : ""} />${label}</label>`;
   const num = (name: string, value: number | undefined, min: number, max: number, width = 80) => `<input type="number" name="${name}" value="${value ?? ""}" min="${min}" max="${max}" step="any" style="width:${width}px; margin:0;" />`;
@@ -6826,7 +6827,10 @@ async function riskEnginePage(c: Context<{ Bindings: Env }>, s: RiskSettings, x:
           const needsCf = d.source === "Cloudflare" && !cf;
           return `<tr>
             <td>${chk(`sig_${d.key}_enabled`, v.enabled)}</td>
-            <td><strong>${escapeHtml(d.label)}</strong> <span class="badge badge-neutral">${d.source}</span><br /><span class="muted">${escapeHtml(d.description)}${needsCf ? " <strong>Connect Cloudflare One first.</strong>" : ""}</span></td>
+            <td><strong>${escapeHtml(d.label)}</strong> <span class="badge badge-neutral">${d.source}</span><br /><span class="muted">${escapeHtml(d.description)}${needsCf ? " <strong>Connect Cloudflare One first.</strong>" : ""}</span>${(() => {
+              const st = sources[d.key];
+              return st && !needsCf ? `<br /><span class="muted" style="font-size:12px;${st.ok ? "" : " color:var(--fi-red);"}">${st.ok ? "Last read" : "Last attempt failed"} ${escapeHtml(st.at.slice(0, 16).replace("T", " "))} UTC: ${escapeHtml(st.message)}</span>` : "";
+            })()}</td>
             <td>${d.params.length ? d.params.map((p) => `<span class="muted">${escapeHtml(p.label)}</span> ${num(`sig_${d.key}_${p.key}`, v[p.key], p.min, p.max, 70)}`).join(" ") : '<span class="muted">-</span>'}</td>
             <td>${num(`sig_${d.key}_points`, v.points, 0, 1000, 70)}</td>
             <td>${chk(`sig_${d.key}_sticky`, v.sticky)}</td>

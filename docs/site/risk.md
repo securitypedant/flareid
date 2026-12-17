@@ -8,7 +8,7 @@ Set it up under **Security → Risk engine**.
 
 - **Signals add points.** Each signal adds its points to the person's score when it fires.
 - **Points fade.** They halve every **half-life** (24 hours by default), so risk drops once the behaviour stops.
-- **Sticky signals don't fade.** Their points stay until the signal is resolved. Signals suggesting the password is known are sticky by default, and a password change resolves them.
+- **Sticky signals don't fade.** Their points stay until the signal is resolved. Signals suggesting the password is known are sticky by default, and a password change resolves them. The account-takeover pattern is sticky too, but a password change doesn't resolve it, since it may be part of the takeover.
 - **Floors.** A signal can set a level the person stays at while it's live, whatever the points say. For example, a "This wasn't me" report keeps someone at least High.
 - **Thresholds turn the score into a level:**
   - **Low** from 1 point: a single data point, such as one burst of failed passwords or one new country.
@@ -33,8 +33,30 @@ Set it up under **Security → Risk engine**.
 | "This wasn't me" report | FlareID | 30, sticky, at least High |
 | Security signal from a Shared Signals transmitter | FlareID | 40, sticky, at least Medium |
 | Cloudflare Zero Trust risk level | Cloudflare | Mapped to a floor (High means at least High) |
+| Risky IP address: Cloudflare threat intelligence lists the sign-in IP (anonymiser, botnet, malware and so on) | Cloudflare | 30 |
+| Denied by Cloudflare Access: 3 denials in 60 minutes | Cloudflare | 20 |
+| Blocked by Gateway: 20 blocked DNS lookups in 24 hours | Cloudflare | 15 |
+| Account-takeover pattern: a password, second factor or passkey change within 24 hours of a risky sign-in | FlareID | 40, sticky |
+| Dormant account: a sign-in after 90 days without one | FlareID | 20 |
 
-Every signal can be switched off and has its own settings. The Cloudflare level needs the [Cloudflare One](cloudflare-one.md) connection. FlareID reads it at sign-in and every hour.
+Every signal can be switched off and has its own settings.
+
+## Cloudflare sources
+
+The Cloudflare signals need the [Cloudflare One](cloudflare-one.md) connection. The Risk engine page shows when each source was last read, and the error if the last read failed.
+
+| Signal | When FlareID reads it | Permission on the connection |
+|---|---|---|
+| Zero Trust risk level | At sign-in and every hour | Zero Trust Read |
+| Risky IP address | At sign-in, cached for a day per IP. If the lookup takes longer than 1.5 seconds or fails, the sign-in goes ahead without it. | Intel Read |
+| Denied by Cloudflare Access | Every hour, from the Access authentication logs | Access: Audit Logs Read |
+| Blocked by Gateway | Every hour, from Gateway DNS analytics | Account Analytics Read and Zero Trust PII Read. Without PII Read, Cloudflare hides the email addresses and the page says so. |
+
+Connect with Cloudflare asks for all of these. If you connected before v4.26.0, reconnect once. With an API token instead, give the token these permissions.
+
+Gateway counts every blocked lookup, whatever the policy that blocked it. If your Gateway policies block ordinary sites (social media, for example), raise the count or switch the signal off.
+
+**Bot Management** (a bot score and TLS fingerprint on every sign-in request) would make a good signal, but it needs Bot Management on the zone, which is an Enterprise feature. It isn't used yet.
 
 ## What each level can do
 

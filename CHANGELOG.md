@@ -4,6 +4,35 @@ Notable changes to FlareID. This project follows [semantic
 versioning](https://semver.org/) from v1.0.0 onward; until then, minor versions
 may break things.
 
+## [4.26.0] - 2026-12-17
+
+### Added
+- **Five more risk engine signals** (phase 2), all adjustable under Security
+  → Risk engine:
+  - **Risky IP address**: Cloudflare threat intelligence lists the sign-in
+    IP (anonymiser, botnet, malware and so on). It's checked at sign-in,
+    cached for a day per IP, and given 1.5 seconds, so a slow or failing
+    lookup never holds up a sign-in.
+  - **Denied by Cloudflare Access**: repeated denials (3 in 60 minutes by
+    default), read hourly from the Access authentication logs.
+  - **Blocked by Gateway**: many blocked DNS lookups (20 in 24 hours by
+    default), read hourly from Gateway DNS analytics, per person.
+  - **Account-takeover pattern**: a password, second factor or passkey
+    change within 24 hours of a risky sign-in (new country or device,
+    impossible travel, Tor, hosting network, risky IP, spraying or failed
+    codes). Sticky, and not resolved by the password change.
+  - **Dormant account**: a sign-in after 90 days without one.
+- The Risk engine page and `GET /api/v1/security/risk` show when each
+  Cloudflare source was last read, and why if the last read failed (for
+  example, Gateway emails came back redacted because the connection lacks
+  Zero Trust PII Read).
+
+### Notes
+- The Cloudflare signals use the permissions Connect with Cloudflare has
+  asked for since 4.25.0. If you connected earlier, reconnect once.
+- Bot Management is documented as a future signal; it needs Enterprise on the
+  zone.
+
 ## [4.25.1] - 2026-12-17
 
 ### Fixed
