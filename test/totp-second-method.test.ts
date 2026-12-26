@@ -43,7 +43,11 @@ describe("adding an authenticator app beside another factor", () => {
     expect(done.status).toBe(200);
     expect(await done.text()).toContain('href="/account/security?saved=mfa-enabled"');
     const landed = await SELF.fetch(`${BASE}/account/security?saved=mfa-enabled`, { headers: { Cookie: cookie } });
-    expect(await landed.text()).toContain("Your authenticator app is set up");
+    const security = await landed.text();
+    expect(security).toContain("Your authenticator app is set up");
+    // Backup codes keep their own row once an authenticator app is enrolled.
+    expect(security).toContain('<details class="method" id="backup-codes"');
+    expect(security).toContain('action="/account/mfa/backup-codes/regenerate"');
     expect((await env.DB.prepare("SELECT mfa_enabled FROM users WHERE id = ?").bind(id).first<{ mfa_enabled: number }>())!.mfa_enabled).toBe(1);
     const { amr } = (await env.DB.prepare("SELECT amr FROM sessions WHERE id = ?").bind(sessionId).first<{ amr: string }>())!;
     expect(JSON.parse(amr)).toEqual(["hwk", "mfa"]);

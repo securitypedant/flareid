@@ -776,12 +776,7 @@ account.get("/account/security", async (c) => {
         <p class="muted" id="passkey-status" style="margin-top:8px;"></p>
         ${scriptTag(PASSKEY_REGISTER_SCRIPT)}`),
     methodRow("authenticator", "Authenticator app", "Six-digit codes from an app such as 1Password, Google Authenticator or Authy.", on(Boolean(user.mfa_enabled)), user.mfa_enabled
-      ? `<p class="muted">${remainingBackupCodes} backup code(s) remaining.</p>
-         <form method="POST" action="/account/mfa/backup-codes/regenerate" ${confirmAttrs("Your existing backup codes stop working immediately, and you will be shown a new set once.", { title: "Generate new backup codes?", action: "Regenerate" })}>
-           <label for="regen_code">Enter a current code from your authenticator (or a backup code)</label>
-           <div class="inline-action" style="max-width:420px;"><input type="text" id="regen_code" name="code" maxlength="12" required autocomplete="one-time-code" /><button class="secondary" type="submit">Regenerate backup codes</button></div>
-         </form>
-         <form method="POST" action="/account/mfa/disable" style="margin-top:14px;" ${confirmAttrs("Your authenticator is removed and every remembered device is forgotten. Backup codes stay enrolled.", { title: "Disable two-factor authentication?", action: "Disable MFA", danger: true })}>
+      ? `<form method="POST" action="/account/mfa/disable" ${confirmAttrs("Your authenticator is removed and every remembered device is forgotten. Backup codes stay enrolled.", { title: "Disable two-factor authentication?", action: "Disable MFA", danger: true })}>
            <label for="mfa_code">Enter a current code, or a backup code if you lost your authenticator</label>
            <div class="inline-action" style="max-width:420px;"><input type="text" id="mfa_code" name="code" maxlength="12" required autocomplete="one-time-code" /><button class="danger" type="submit">Turn off</button></div>
          </form>`
@@ -792,7 +787,17 @@ account.get("/account/security", async (c) => {
       ? methodRow("security-questions", "Security questions", "Answers to questions you pick, asked when you sign in.", isAdmin ? `<span class="badge badge-status badge-disabled">${user.security_questions_enabled ? "Not accepted" : "Unavailable"}</span>` : on(Boolean(user.security_questions_enabled)), isAdmin ? adminSecurityQuestionsCard(user, q("kba_error")) : await securityQuestionsCard(c.env, user, q("kba_error")), Boolean(q("kba_error")))
       : "",
     // With an authenticator the set is refreshed from its row; this one serves everyone else.
-    backupOn && !user.mfa_enabled ? methodRow("backup-codes", "Backup codes", "Single-use codes for when you can't use another method.", on(remainingBackupCodes > 0, `${remainingBackupCodes} left`, "None"), backupCodesCard(remainingBackupCodes, !fresh, canGenerateCodes)) : "",
+    // With an authenticator app, a new set needs a code from it (a second
+    // factor), not just the password - so that form replaces the usual card.
+    backupOn
+      ? methodRow("backup-codes", "Backup codes", "Single-use codes for when you can't use another method.", on(remainingBackupCodes > 0, `${remainingBackupCodes} left`, "None"), user.mfa_enabled
+        ? `<p class="muted" style="margin-top:8px;">${remainingBackupCodes} code(s) remaining - each can be used once to sign in.</p>
+         <form method="POST" action="/account/mfa/backup-codes/regenerate" ${confirmAttrs("Your existing backup codes stop working immediately, and you will be shown a new set once.", { title: "Generate new backup codes?", action: "Regenerate" })}>
+           <label for="regen_code">Enter a current code from your authenticator (or a backup code)</label>
+           <div class="inline-action" style="max-width:420px;"><input type="text" id="regen_code" name="code" maxlength="12" required autocomplete="one-time-code" /><button class="secondary" type="submit">Regenerate backup codes</button></div>
+         </form>`
+        : backupCodesCard(remainingBackupCodes, !fresh, canGenerateCodes))
+      : "",
   ].join("");
   const { results: connectedApps } = await c.env.DB.prepare(
     `SELECT DISTINCT oc.id, oc.name FROM access_tokens at
@@ -991,7 +996,7 @@ function smsCodesCard(user: UserRow, phone: string | null, step: string): string
 
 /**
  * My account > Security: the emergency backup-code set, for a user without an
- * authenticator app (one manages its set inside that card). A first set can't
+ * authenticator app (with one, the row asks for an authenticator code instead). A first set can't
  * be minted before a real factor exists - enrolment hands the set out - but
  * an existing set can be refreshed or removed here. Generating or removing
  * proves the session is fresh or knows the password, as a passkey enrolment.

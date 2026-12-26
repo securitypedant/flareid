@@ -4,6 +4,15 @@ Notable changes to FlareID. This project follows [semantic
 versioning](https://semver.org/) from v1.0.0 onward; until then, minor versions
 may break things.
 
+## [4.27.4] - 2026-12-25
+
+### Changed
+- **Backup codes keep their own row on the Security page.** With an
+  authenticator app set up, the remaining count and **Regenerate backup
+  codes** were tucked inside the Authenticator app card and the Backup codes
+  row disappeared. The row now always shows; with an authenticator app, a
+  new set still needs a code from it.
+
 ## [4.27.3] - 2026-12-25
 
 ### Fixed
