@@ -121,6 +121,7 @@ function layout(c: Context<{ Bindings: Env }>, title: string, body: string, head
 const SAVED_MESSAGES: Record<string, string> = {
   profile: "Your details have been saved.",
   password: "Your password has been changed.",
+  "mfa-enabled": "Your authenticator app is set up: you'll be asked for a code when you sign in.",
   "mfa-disabled": "Two-factor authentication is now disabled.",
   "sessions-others": "Every other session has been signed out.",
   session: "That session has been signed out.",
@@ -1599,7 +1600,7 @@ account.get("/account/mfa/setup", async (c) => {
   const needsPassword = !(await isFreshlyAuthenticated(c.env, c.get("sessionId")));
   const passwordField = !needsPassword
     ? ""
-    : `<div style="text-align:left; margin-top:10px;"><label for="enrol_password">Confirm with your password</label><input type="password" id="enrol_password" name="password" autocomplete="current-password" required style="max-width:220px;" /></div>`;
+    : `<div style="flex:1 1 200px;"><label for="enrol_password">Confirm with your password</label><input type="password" id="enrol_password" name="password" autocomplete="current-password" required style="margin-bottom:0;" /></div>`;
 
   let kbaCard = "";
   if (kbaOn) {
@@ -1657,17 +1658,16 @@ account.get("/account/mfa/setup", async (c) => {
           <p class="sub">Scan this with Google Authenticator, Authy, or any standard TOTP app.</p>
           <div>${qrSvg}</div>
           <p class="muted">Or enter this code manually: <code>${escapeHtml(secret)}</code></p>
-          <form method="POST" action="/account/mfa/setup" style="display:inline-block;">
+          <form method="POST" action="/account/mfa/setup" style="max-width:${needsPassword ? 460 : 220}px; margin:0 auto;">
             <input type="hidden" name="resume" value="${escapeHtml(resume)}" />
-            <div style="display:flex; gap:10px; align-items:flex-end;">
-              <div style="text-align:left;">
-                <label for="code">Enter the 6-digit code to confirm</label>
-                <input type="text" id="code" name="code" inputmode="numeric" maxlength="6" required autofocus style="margin-bottom:0; max-width:160px;" />
+            <div style="display:flex; flex-wrap:wrap; gap:12px; text-align:left;">
+              <div style="flex:1 1 200px;">
+                <label for="code">Enter the 6-digit code</label>
+                <input type="text" id="code" name="code" inputmode="numeric" maxlength="6" required autofocus autocomplete="one-time-code" style="margin-bottom:0;" />
               </div>
-              <button class="primary" type="submit">Enable MFA</button>
+              ${passwordField}
             </div>
-            ${passwordField}
-            </div>
+            <button class="primary" type="submit" style="margin-top:16px;">Enable MFA</button>
           </form>
           <div class="form-actions" style="justify-content:center; margin-top:18px;">
             ${
@@ -1744,7 +1744,7 @@ account.post("/account/mfa/setup", async (c) => {
   await c.env.DB.prepare("UPDATE sessions SET amr = ? WHERE id = ?").bind(JSON.stringify(amr), c.get("sessionId")).run();
   await logAudit(c.env, user, "user.mfa_enabled", user.upn, undefined, c.req.raw);
 
-  const continueTo = resume ? await resumeLoginFlow(c.env, c.req.raw, resume, user.id, c.get("sessionId"), amr) : { to: "/account" };
+  const continueTo = resume ? await resumeLoginFlow(c.env, c.req.raw, resume, user.id, c.get("sessionId"), amr) : { to: "/account/security?saved=mfa-enabled" };
   return finishEnrolment(c, user.id, continueTo, "MFA is now enabled. Here are your emergency backup codes.");
 });
 

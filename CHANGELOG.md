@@ -4,6 +4,15 @@ Notable changes to FlareID. This project follows [semantic
 versioning](https://semver.org/) from v1.0.0 onward; until then, minor versions
 may break things.
 
+## [4.27.2] - 2026-12-25
+
+### Changed
+- **Authenticator app set-up.** The 6-digit code and the password
+  confirmation sit side by side, with **Enable MFA** underneath; they stack
+  on a phone.
+- Finishing the set-up returns to the Security page, with a confirmation,
+  instead of the Account page.
+
 ## [4.27.1] - 2026-12-25
 
 ### Fixed
