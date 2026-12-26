@@ -39,7 +39,7 @@ import { catalogValuePlaceholders, getCatalogEntry, listCatalog, renderInstructi
 import { createUpstreamIdp, deleteUpstreamIdp, FederationError, getUpstreamIdp, idpConfig, listUpstreamIdps, oidcCallbackUrl, samlAcsUrl, samlSpEntityId, updateUpstreamIdp, upstreamJitGroups, type OidcIdpConfig, type UpstreamIdpInput, type UpstreamIdpRow } from "../lib/federation.js";
 import { SOCIAL_PROVIDERS, socialIssuer, socialMeta, socialProvider, type SocialProvider } from "../lib/social.js";
 import { campaignItems, closeCampaign, createCampaign, decideAccessRequest, decideCertItem, getAccessRequest, getCampaign, listAccessRequests, listCampaigns } from "../lib/access.js";
-import { cfOAuthClient, cfOAuthComplete, cfOAuthDisconnect, cfOAuthRedirectUri, cfOAuthStartUrl, CF_OAUTH_SCOPES, saveCfOAuthClient } from "../lib/cf-oauth.js";
+import { cfOAuthClient, cfOAuthComplete, cfOAuthDisconnect, cfOAuthRedirectUri, cfOAuthScopeName, cfOAuthStartUrl, CF_OAUTH_SCOPE_GROUPS, saveCfOAuthClient } from "../lib/cf-oauth.js";
 import { setupAccessLogin } from "../lib/cf-setup.js";
 import { activeBlocks, bareIp, blockIp, enableSpectrumIpFirewall, enforcementStatus, findSuspects, getThreatSettings, investigateIp, isIp, saveThreatSettings, spectrumApps, syncEnforcement, THREAT_RULES, ThreatError, unblockIp } from "../lib/threats.js";
 import { ensureRiskGroups, getRiskSettings, normalizeRiskSettings, riskSourceStatus, previewRiskSettings, RATED_LEVELS, saveRiskSettings, SIGNAL_BY_KEY, SIGNALS as RISK_SIGNALS, simulateScenario, superAdminsLockedOut, sweepRisk, usersAtRisk, type RiskSettings, type ScenarioStep, type SignalKey, clearRisk, isRiskLevel, levelLabel, removeManualRisk, RISK_LEVELS, riskPolicyFor, setManualRisk, userRiskHistory, userRiskView, type RiskHistoryItem, type RiskLevel, type UserRiskView } from "../lib/risk.js";
@@ -3711,6 +3711,8 @@ admin.get(CFONE, async (c) => {
   const origin = c.env.ISSUER_URL || new URL(c.req.url).origin;
   const oauthClient = await cfOAuthClient(c.env);
   const viaOAuth = config?.auth === "oauth";
+  // A refused connection reopens the set-up steps: the cause is usually there.
+  const oauthError = (c.req.query("error") ?? "").startsWith("Cloudflare did not connect");
   const loginIdp = (await getSetting(c.env, "cfone.login_idp_id")) ?? "";
   const scimNote: Record<string, string> = { configured: "SCIM provisioning is on: FlareID now pushes users and groups to it.", kept: "The existing SCIM target was kept.", missing: "Cloudflare didn't return a SCIM secret, so SCIM isn't set up: generate one on the login method and add it under Integrations &rarr; SCIM." };
 
@@ -3740,9 +3742,26 @@ admin.get(CFONE, async (c) => {
           ${oauthClient ? `<form method="POST" action="${CFONE}/oauth/start" style="margin:0;"><button class="primary" type="submit">${viaOAuth ? "Reconnect" : "Connect with Cloudflare"}</button></form>` : ""}
           ${viaOAuth ? `<form method="POST" action="${CFONE}/oauth/disconnect" style="margin:0;"><button type="submit">Disconnect</button></form>` : ""}
         </div>
-        <details class="advanced"${oauthClient ? "" : " open"}>
-          <summary><strong>Cloudflare OAuth client</strong> ${oauthClient ? `<span class="muted">&mdash; ${oauthClient.fromEnv ? "set by the CF_OAUTH_CLIENT_ID / CF_OAUTH_CLIENT_SECRET variables" : `<code>${escapeHtml(oauthClient.clientId)}</code>`}</span>` : `<span class="muted">&mdash; needed once</span>`}</summary>
-          <p class="muted" style="margin-top:10px;">Create it in the Cloudflare dashboard under <strong>Manage Account &rarr; OAuth clients</strong>: response type <strong>Code</strong>, grants <strong>Authorization Code, Refresh Token</strong>, token authentication <strong>Client Secret POST</strong>, redirect URL <code>${escapeHtml(cfOAuthRedirectUri(origin))}</code>, and these scopes: ${CF_OAUTH_SCOPES.filter((s) => s !== "offline_access").map((s) => `<code>${s}</code>`).join(", ")}.</p>
+        <details class="setup"${oauthError ? " open" : ""}>
+          <summary${oauthClient ? "" : ' class="primary"'}>${oauthClient ? "Set-up instructions and OAuth client" : "Set up Connect with Cloudflare"}</summary>
+          <p class="muted">${oauthClient ? (oauthClient.fromEnv ? "The OAuth client is set by the CF_OAUTH_CLIENT_ID / CF_OAUTH_CLIENT_SECRET variables." : `Using OAuth client <code>${escapeHtml(oauthClient.clientId)}</code>.`) : "Needed once: register FlareID as an OAuth client in Cloudflare, then save its ID and secret here."}</p>
+          <ol class="steps">
+            <li>In the Cloudflare dashboard, go to <strong>Manage Account &rarr; OAuth clients</strong> and select <strong>Create client</strong> (or edit the existing client).</li>
+            <li>Fill in the client:
+              <ul class="plain-list">
+                <li><strong>Client name:</strong> anything, such as FlareID</li>
+                <li><strong>Response type:</strong> Code</li>
+                <li><strong>Grant type:</strong> Authorization Code and Refresh Token</li>
+                <li><strong>Token authentication method:</strong> Client Secret POST</li>
+                <li><strong>Redirect URL:</strong> <code>${escapeHtml(cfOAuthRedirectUri(origin))}</code></li>
+              </ul>
+            </li>
+            <li>Select <strong>Continue</strong> and add every one of these scopes. Cloudflare refuses the connection if one is missing. Two scopes are each listed twice under the same name: pick the one whose id matches.
+              ${CF_OAUTH_SCOPE_GROUPS.map((g) => `<p style="margin:8px 0 2px;"><strong>${escapeHtml(g.title)}</strong></p><ul class="plain-list">${g.scopes.map(([id, name]) => `<li>${escapeHtml(name)} (<code>${id}</code>)</li>`).join("")}</ul>`).join("")}
+            </li>
+            <li>Select <strong>Create client</strong>, then copy the <strong>Client ID</strong> and <strong>Client Secret</strong> into the fields below and save.</li>
+            <li>Select <strong>Connect with Cloudflare</strong> above, sign in, pick the account and approve.</li>
+          </ol>
           <form method="POST" action="${CFONE}/oauth/client">
             <div class="field-row">
               <div><label for="oauth_client_id">Client ID</label><input type="text" id="oauth_client_id" name="oauth_client_id" value="${escapeHtml(oauthClient && !oauthClient.fromEnv ? oauthClient.clientId : "")}" autocomplete="off" /></div>
@@ -4009,7 +4028,14 @@ admin.post(`${CFONE}/oauth/start`, async (c) => {
 admin.get(`${CFONE}/oauth/callback`, async (c) => {
   if (!grants(c.get("access")?.perms ?? [], "cfone:write")) return c.redirect(`${CFONE}?error=${encodeURIComponent("Connecting Cloudflare needs permission to change the Cloudflare One integration.")}`, 302);
   const denied = c.req.query("error");
-  if (denied) return c.redirect(`${CFONE}?error=${encodeURIComponent(`Cloudflare did not connect: ${c.req.query("error_description") || denied}`)}`, 302);
+  if (denied) {
+    const why = c.req.query("error_description") || denied;
+    // Cloudflare names a refused scope by its id; say what it is called in the dashboard.
+    const scope = /scope '([\w.-]+)'/.exec(why)?.[1];
+    const name = scope ? cfOAuthScopeName(scope) : undefined;
+    const hint = scope ? ` Edit the OAuth client in Cloudflare and add the scope${name ? ` "${name}"` : ""} (${scope}), then connect again. Some scopes share a name: check the id.` : "";
+    return c.redirect(`${CFONE}?error=${encodeURIComponent(`Cloudflare did not connect: ${why}${hint}`)}`, 302);
+  }
   try {
     const r = await cfOAuthComplete(c.env, c.env.ISSUER_URL, c.get("user").id, c.req.query("code") ?? "", c.req.query("state") ?? "");
     cfOneClearCaches();

@@ -110,6 +110,25 @@ describe("Connect with Cloudflare (OAuth)", () => {
     expect(forged.headers.get("Location")).toContain("error=");
   });
 
+  it("names every requested scope in the set-up steps, and a refused one in the error", async () => {
+    const { CF_OAUTH_SCOPES, CF_OAUTH_SCOPE_GROUPS } = await import("../src/lib/cf-oauth.js");
+    const named = CF_OAUTH_SCOPE_GROUPS.flatMap((g) => g.scopes.map(([id]) => id));
+    expect([...named].sort()).toEqual(CF_OAUTH_SCOPES.filter((s) => s !== "offline_access").sort());
+
+    await bootstrapInstance({ domain: "horizon.test" });
+    const cookie = await adminCookie();
+    const why = "The OAuth 2.0 Client is not allowed to request scope 'access.write'.";
+    const back = await SELF.fetch(`${BASE}/admin/integrations/cf-one/oauth/callback?error=invalid_scope&error_description=${encodeURIComponent(why)}`, { headers: { Cookie: cookie }, redirect: "manual" });
+    const to = new URL(back.headers.get("Location")!, BASE);
+    expect(to.searchParams.get("error")).toContain('add the scope "Access: Apps and Policies Write" (access.write)');
+    // The page reopens the instructions, one scope per line with its id.
+    const html = await (await SELF.fetch(to, { headers: { Cookie: cookie } })).text();
+    expect(html).toContain('<details class="setup" open>');
+    expect(html).toContain("<li>Access: Apps and Policies Write (<code>access.write</code>)</li>");
+    const closed = await (await SELF.fetch(`${BASE}/admin/integrations/cf-one`, { headers: { Cookie: cookie } })).text();
+    expect(closed).toContain('<details class="setup">');
+  });
+
   it("disconnect revokes the refresh token and drops the OAuth connection", async () => {
     const { apiKey } = await bootstrapInstance();
     await apiCall("/api/v1/integrations/cloudflare-one/oauth-client", { token: apiKey, method: "PUT", body: { client_id: "cf-client", client_secret: "cf-secret" } });

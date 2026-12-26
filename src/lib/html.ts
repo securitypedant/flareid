@@ -629,6 +629,13 @@ const STYLES = `
   /* Numbered how-to steps inside a card */
   ol.steps { margin: 6px 0 14px; padding-left: 22px; color: var(--fi-body); }
   ol.steps li { margin: 0 0 6px; line-height: 1.5; }
+  /* Set-up steps hidden behind a summary that looks like a button */
+  details.setup > summary { display: inline-block; list-style: none; cursor: pointer; padding: 8px 15px; border-radius: 8px; border: 1px solid var(--fi-line); font-size: 0.875rem; font-weight: 550; }
+  details.setup > summary.primary { border-color: transparent; }
+  details.setup > summary::-webkit-details-marker { display: none; }
+  details.setup[open] > summary { margin-bottom: 12px; }
+  ul.plain-list { margin: 4px 0 8px; padding-left: 20px; }
+  ul.plain-list li { margin: 0 0 2px; }
   /* A collapsible advanced section whose summary is the card heading */
   details.advanced > summary { cursor: pointer; list-style: none; }
   details.advanced > summary::-webkit-details-marker { display: none; }

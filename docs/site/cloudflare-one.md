@@ -15,8 +15,25 @@ The first time, register FlareID as an OAuth client in Cloudflare. Each FlareID 
    - **Grant type:** Authorization Code, Refresh Token
    - **Token authentication method:** Client Secret POST
    - **Redirect URL:** `https://<your FlareID>/admin/integrations/cf-one/oauth/callback`
-   - **Permissions:** Access: Apps and Policies (Read and Edit), Access: Groups (Edit), Access: Identity Providers (Edit), Access: Organizations, Identity Providers, and Groups (Edit), Access: SCIM Population (Edit), Zero Trust (Read and Edit), and Account Settings (Read).
-2. Copy the client ID and secret. In FlareID, go to **Integrations → Cloudflare One → Cloudflare OAuth client** and save them. You can set them instead as the Worker variables `CF_OAUTH_CLIENT_ID` and `CF_OAUTH_CLIENT_SECRET`, or with `PUT /api/v1/integrations/cloudflare-one/oauth-client`.
+   - **Scopes** (after **Continue**), all of them. Two are listed twice under the same name in Cloudflare; pick the one with the matching id:
+     - Access: Apps and Policies Read (`access.read`)
+     - Access: Apps and Policies Write (`access.write`)
+     - Access: Audit Logs Read (`access-audit-log.read`)
+     - Access: Groups Write (`access-group.write`)
+     - Access: Identity Providers Write (`access-idp.write`)
+     - Access: Organizations, Identity Providers, and Groups Write (`access-acct.write`)
+     - Access: SCIM Population Write (`access-population.write`)
+     - Zero Trust Read (`teams.read`)
+     - Zero Trust Write (`teams.write`)
+     - Zero Trust: PII Read (`teams-pii.read`)
+     - Account Settings Read (`account-settings.read`)
+     - Account Analytics Read (`account-analytics.read`)
+     - Intel Read (`intel.read`)
+     - Firewall Services Write (`firewall-services.write`)
+     - Zone WAF Write (`zone-waf.write`)
+     - Zone Read (`zone.read`)
+     - Zone Settings Write (`zone-settings.write`)
+2. Copy the client ID and secret. In FlareID, go to **Integrations → Cloudflare One**, open the set-up steps under **Connect with Cloudflare**, and save them. You can set them instead as the Worker variables `CF_OAUTH_CLIENT_ID` and `CF_OAUTH_CLIENT_SECRET`, or with `PUT /api/v1/integrations/cloudflare-one/oauth-client`.
 3. Select **Connect with Cloudflare**, sign in, pick the account and approve.
 
 **Disconnect** revokes FlareID's access at Cloudflare. You can also remove it in Cloudflare.

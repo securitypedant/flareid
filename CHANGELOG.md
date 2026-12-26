@@ -4,6 +4,25 @@ Notable changes to FlareID. This project follows [semantic
 versioning](https://semver.org/) from v1.0.0 onward; until then, minor versions
 may break things.
 
+## [4.27.5] - 2026-12-26
+
+### Changed
+- **Connect with Cloudflare set-up steps.** The instructions are numbered,
+  one requirement per line, and sit behind a button so they stay out of the
+  way until needed; they remain available after connecting. Each scope is
+  listed under Cloudflare's own name with its id, such as *Access: Apps and
+  Policies Write (`access.write`)*.
+- When Cloudflare refuses a scope, the error names it as Cloudflare does and
+  says to add it to the OAuth client, and the set-up steps open.
+
+### Fixed
+- **Connect with Cloudflare asked for the wrong Access scope.** It requested
+  the zone-level *Access: Apps and Policies* scopes (`zone-access.read`,
+  `zone-access.write`); Cloudflare lists an account-level pair under the same
+  name, which is what FlareID uses. It now requests `access.read` and
+  `access.write`. **Before reconnecting, add those two scopes to the OAuth
+  client in Cloudflare.**
+
 ## [4.27.4] - 2026-12-25
 
 ### Changed

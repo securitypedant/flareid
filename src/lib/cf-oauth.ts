@@ -34,8 +34,10 @@ export const CF_OAUTH_SCOPES = [
   "access-idp.write",
   "access-population.write",
   "access-group.write",
-  "zone-access.write",
-  "zone-access.read",
+  // The account-level pair. Cloudflare has a zone-level pair with the very
+  // same names (zone-access.*), which FlareID does not use.
+  "access.write",
+  "access.read",
   "teams.write",
   "teams.read",
   "access-acct.write",
@@ -56,6 +58,57 @@ export const CF_OAUTH_SCOPES = [
   "zone-settings.write",
   "offline_access",
 ];
+
+/**
+ * Each scope under Cloudflare's own name and category (GET /oauth/scopes), as
+ * the OAuth client's scope picker shows them. The id is what the API and
+ * Cloudflare's error messages use.
+ */
+export const CF_OAUTH_SCOPE_GROUPS: { title: string; scopes: [id: string, name: string][] }[] = [
+  {
+    title: "Cloudflare One and Zero Trust",
+    scopes: [
+      ["access.read", "Access: Apps and Policies Read"],
+      ["access.write", "Access: Apps and Policies Write"],
+      ["access-audit-log.read", "Access: Audit Logs Read"],
+      ["access-group.write", "Access: Groups Write"],
+      ["access-idp.write", "Access: Identity Providers Write"],
+      ["access-acct.write", "Access: Organizations, Identity Providers, and Groups Write"],
+      ["access-population.write", "Access: SCIM Population Write"],
+      ["teams.read", "Zero Trust Read"],
+      ["teams.write", "Zero Trust Write"],
+      ["teams-pii.read", "Zero Trust: PII Read"],
+    ],
+  },
+  { title: "Account and Billing", scopes: [["account-settings.read", "Account Settings Read"]] },
+  {
+    title: "Analytics and Logs",
+    scopes: [
+      ["account-analytics.read", "Account Analytics Read"],
+      ["intel.read", "Intel Read"],
+    ],
+  },
+  {
+    title: "Application Security",
+    scopes: [
+      ["firewall-services.write", "Firewall Services Write"],
+      ["zone-waf.write", "Zone WAF Write"],
+    ],
+  },
+  {
+    title: "DNS and Zones",
+    scopes: [
+      ["zone.read", "Zone Read"],
+      ["zone-settings.write", "Zone Settings Write"],
+    ],
+  },
+];
+
+/** The dashboard name of a scope id, when FlareID asks for it. */
+export function cfOAuthScopeName(id: string): string | undefined {
+  for (const g of CF_OAUTH_SCOPE_GROUPS) for (const [sid, name] of g.scopes) if (sid === id) return name;
+  return undefined;
+}
 
 const STATE_TTL_S = 600;
 /** Refresh this long before the access token's stated expiry. */
