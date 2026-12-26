@@ -1,0 +1,63 @@
+// Adding an authenticator app from /account/security when another second
+// factor (a passkey, email codes) is already enrolled.
+import { beforeEach, describe, expect, it } from "vitest";
+import { env, SELF } from "cloudflare:test";
+import { BASE, bootstrapInstance, resetDatabase } from "./helpers.js";
+import { createSession } from "../src/lib/sessions.js";
+import { totp } from "./helpers-totp.js";
+
+beforeEach(resetDatabase);
+
+const SETUP = `${BASE}/account/mfa/setup`;
+
+async function admin(amr: string[]) {
+  await bootstrapInstance({ domain: "horizon.test" });
+  const { id } = (await env.DB.prepare("SELECT id FROM users WHERE username = 'admin'").first<{ id: number }>())!;
+  await env.DB.prepare("UPDATE users SET totp_secret = NULL, mfa_enabled = 0 WHERE id = ?").bind(id).run();
+  await env.DB.prepare("DELETE FROM webauthn_credentials WHERE user_id = ?").bind(id).run();
+  await env.DB.prepare("INSERT INTO webauthn_credentials (id, user_id, public_key, created_at) VALUES ('pk-1', ?, 'pk', ?)").bind(id, new Date().toISOString()).run();
+  const { setCookie, sessionId } = await createSession(env, id, amr, new Request(BASE));
+  return { id, sessionId, cookie: setCookie.split(";")[0]! };
+}
+const get = (cookie: string, query = "") => SELF.fetch(`${SETUP}${query}`, { headers: { Cookie: cookie }, redirect: "manual" });
+
+describe("adding an authenticator app beside another factor", () => {
+  it("someone with a passkey can enrol one, and the session keeps its passkey sign-in", async () => {
+    const { id, sessionId, cookie } = await admin(["hwk", "mfa"]);
+    const res = await get(cookie);
+    expect(res.status).toBe(200);
+    const html = await res.text();
+    expect(html).toContain('action="/account/mfa/setup"');
+    // Only what was asked for: the other methods are managed on the security page.
+    expect(html).not.toContain('data-done="/account/mfa/passkey-enrolled"');
+    expect(html).not.toContain('action="/account/mfa/email/send"');
+
+    const secret = /manually: <code>([A-Z2-7]+)<\/code>/.exec(html)![1]!;
+    const done = await SELF.fetch(SETUP, {
+      method: "POST",
+      headers: { Cookie: cookie, Origin: BASE, "Content-Type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({ resume: "", code: await totp(secret) }).toString(),
+      redirect: "manual",
+    });
+    expect(done.status).toBeLessThan(400);
+    expect((await env.DB.prepare("SELECT mfa_enabled FROM users WHERE id = ?").bind(id).first<{ mfa_enabled: number }>())!.mfa_enabled).toBe(1);
+    const { amr } = (await env.DB.prepare("SELECT amr FROM sessions WHERE id = ?").bind(sessionId).first<{ amr: string }>())!;
+    expect(JSON.parse(amr)).toEqual(["hwk", "mfa"]);
+  });
+
+  it("still sends away someone who has an authenticator app, a finished forced enrolment, or a switched-off factor", async () => {
+    const { id, cookie } = await admin(["hwk", "mfa"]);
+    const bounced = async (query = "") => {
+      const res = await get(cookie, query);
+      expect(res.status).toBe(302);
+      expect(res.headers.get("Location")).toBe("/account/security");
+    };
+    await bounced("?resume=some-flow");
+    const { setFactorEnabled } = await import("../src/lib/auth-policy.js");
+    await setFactorEnabled(env, "totp", false);
+    await bounced();
+    await setFactorEnabled(env, "totp", true);
+    await env.DB.prepare("UPDATE users SET totp_secret = 'JBSWY3DPEHPK3PXP', mfa_enabled = 1 WHERE id = ?").bind(id).run();
+    await bounced();
+  });
+});

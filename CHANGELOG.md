@@ -4,6 +4,16 @@ Notable changes to FlareID. This project follows [semantic
 versioning](https://semver.org/) from v1.0.0 onward; until then, minor versions
 may break things.
 
+## [4.27.1] - 2026-12-25
+
+### Fixed
+- **Setting up an authenticator app did nothing if you already had another
+  second factor.** With a passkey or email codes enrolled, **Set up** under
+  Authenticator app on the Security page led straight back to that page. It
+  now opens the authenticator set-up.
+- Finishing the authenticator set-up no longer erases how the session signed
+  in: a session signed in with a passkey still counts as one.
+
 ## [4.27.0] - 2026-12-17
 
 ### Added

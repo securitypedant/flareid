@@ -1534,20 +1534,28 @@ account.get("/account/mfa/setup", async (c) => {
   // Redirect only when a usable second factor exists - mfa_enabled can outlive
   // its factor being switched off, and an 'enrol'-gated session would loop
   // between this page and the gate that sent it here.
-  if (await hasSecondFactor(c.env, user, { admin: Boolean(c.get("access")?.isAdmin) })) return c.redirect("/account/security", 302);
-  const [totpOn, passkeyOn, emailAvailable, kbaAvailable, smsAvailable, setupPhone] = await Promise.all([
+  const [totpOn, adding] = await Promise.all([
     isFactorEnabled(c.env, "totp"),
+    hasSecondFactor(c.env, user, { admin: Boolean(c.get("access")?.isAdmin) }),
+  ]);
+  // `adding`: a usable factor (a passkey, say) exists and the person chose to
+  // add an authenticator app from the security page. Show only that; the other
+  // methods are managed there. A resume belongs to a forced enrolment, which
+  // the existing factor has already finished.
+  if (adding && (resume || !totpOn || user.mfa_enabled)) return c.redirect("/account/security", 302);
+  const [passkeyAvailable, emailAvailable, kbaAvailable, smsAvailable, setupPhone] = await Promise.all([
     isFactorEnabled(c.env, "passkey"),
     emailOtpAvailable(c.env),
     securityQuestionsAvailable(c.env),
     smsOtpAvailable(c.env),
     routablePhone(c.env, user),
   ]);
-  const emailOn = emailAvailable && !user.email_otp_enabled;
+  const passkeyOn = !adding && passkeyAvailable;
+  const emailOn = !adding && emailAvailable && !user.email_otp_enabled;
   // SMS codes need a verified number, and never satisfy an administrator's policy.
-  const smsOnSetup = smsAvailable && Boolean(setupPhone) && !user.sms_otp_enabled && !c.get("access")?.isAdmin;
+  const smsOnSetup = !adding && smsAvailable && Boolean(setupPhone) && !user.sms_otp_enabled && !c.get("access")?.isAdmin;
   // Administrators need a stronger second factor than security questions.
-  const kbaOn = kbaAvailable && !user.security_questions_enabled && !c.get("access")?.isAdmin;
+  const kbaOn = !adding && kbaAvailable && !user.security_questions_enabled && !c.get("access")?.isAdmin;
   const emailError = ERROR_MESSAGES[c.req.query("error") ?? ""];
   const to = escapeHtml(recipientFor(user));
   const emailHidden = `<input type="hidden" name="resume" value="${escapeHtml(resume)}" /><input type="hidden" name="from" value="setup" />`;
@@ -1665,7 +1673,7 @@ account.get("/account/mfa/setup", async (c) => {
             ${
               resume
                 ? `<form method="POST" action="/logout" style="display:inline;"><button class="link-button" type="submit">Cancel and sign out</button></form>`
-                : cancelLink("/account", "Cancel")
+                : cancelLink(adding ? "/account/security" : "/account", "Cancel")
             }
           </div>
         </div>
@@ -1728,10 +1736,15 @@ account.post("/account/mfa/setup", async (c) => {
   // Every other session predates the second factor (a password-only session
   // from the forced-enrolment login, say): end them, as a password change does.
   await revokeAllSessionsForUser(c.env, user.id, c.get("sessionId"));
-  await c.env.DB.prepare("UPDATE sessions SET amr = ? WHERE id = ?").bind(JSON.stringify(["pwd", "mfa"]), c.get("sessionId")).run();
+  // Keep how this session signed in (a passkey's hwk, say) and add mfa. "kba"
+  // goes: it marks a session whose only second factor was security questions.
+  const current = await c.env.DB.prepare("SELECT amr FROM sessions WHERE id = ?").bind(c.get("sessionId")).first<{ amr: string }>();
+  const previous = current ? (JSON.parse(current.amr) as string[]) : ["pwd"];
+  const amr = [...new Set([...previous.filter((m) => m !== "kba"), "mfa"])];
+  await c.env.DB.prepare("UPDATE sessions SET amr = ? WHERE id = ?").bind(JSON.stringify(amr), c.get("sessionId")).run();
   await logAudit(c.env, user, "user.mfa_enabled", user.upn, undefined, c.req.raw);
 
-  const continueTo = resume ? await resumeLoginFlow(c.env, c.req.raw, resume, user.id, c.get("sessionId")) : { to: "/account" };
+  const continueTo = resume ? await resumeLoginFlow(c.env, c.req.raw, resume, user.id, c.get("sessionId"), amr) : { to: "/account" };
   return finishEnrolment(c, user.id, continueTo, "MFA is now enabled. Here are your emergency backup codes.");
 });
 
