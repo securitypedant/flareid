@@ -3756,7 +3756,7 @@ admin.get(CFONE, async (c) => {
                 <li><strong>Redirect URL:</strong> <code>${escapeHtml(cfOAuthRedirectUri(origin))}</code></li>
               </ul>
             </li>
-            <li>Select <strong>Continue</strong> and add every one of these scopes. Cloudflare refuses the connection if one is missing. Two scopes are each listed twice under the same name: pick the one whose id matches.
+            <li>Select <strong>Continue</strong> and add every one of these scopes. Cloudflare refuses the connection if one is missing. <strong>Access: Apps and Policies Write</strong> is listed twice: pick the one with the id <code>access.write</code>.
               ${CF_OAUTH_SCOPE_GROUPS.map((g) => `<p style="margin:8px 0 2px;"><strong>${escapeHtml(g.title)}</strong></p><ul class="plain-list">${g.scopes.map(([id, name]) => `<li>${escapeHtml(name)} (<code>${id}</code>)</li>`).join("")}</ul>`).join("")}
             </li>
             <li>Select <strong>Create client</strong>, then copy the <strong>Client ID</strong> and <strong>Client Secret</strong> into the fields below and save.</li>

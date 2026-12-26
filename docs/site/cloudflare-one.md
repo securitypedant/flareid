@@ -15,8 +15,7 @@ The first time, register FlareID as an OAuth client in Cloudflare. Each FlareID 
    - **Grant type:** Authorization Code, Refresh Token
    - **Token authentication method:** Client Secret POST
    - **Redirect URL:** `https://<your FlareID>/admin/integrations/cf-one/oauth/callback`
-   - **Scopes** (after **Continue**), all of them. Two are listed twice under the same name in Cloudflare; pick the one with the matching id:
-     - Access: Apps and Policies Read (`access.read`)
+   - **Scopes** (after **Continue**), all of them. **Access: Apps and Policies Write** is listed twice in Cloudflare; pick the one with the id `access.write`:
      - Access: Apps and Policies Write (`access.write`)
      - Access: Audit Logs Read (`access-audit-log.read`)
      - Access: Groups Write (`access-group.write`)

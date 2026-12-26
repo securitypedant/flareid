@@ -34,10 +34,11 @@ export const CF_OAUTH_SCOPES = [
   "access-idp.write",
   "access-population.write",
   "access-group.write",
-  // The account-level pair. Cloudflare has a zone-level pair with the very
-  // same names (zone-access.*), which FlareID does not use.
+  // The account-level scope. Cloudflare has a zone-level one with the very
+  // same name (zone-access.write), which FlareID does not use. Write covers
+  // reading; access.read is not asked for because the dashboard's scope
+  // picker offers only its zone-level twin under that name.
   "access.write",
-  "access.read",
   "teams.write",
   "teams.read",
   "access-acct.write",
@@ -66,9 +67,8 @@ export const CF_OAUTH_SCOPES = [
  */
 export const CF_OAUTH_SCOPE_GROUPS: { title: string; scopes: [id: string, name: string][] }[] = [
   {
-    title: "Cloudflare One and Zero Trust",
+    title: "Cloudflare One / Zero Trust",
     scopes: [
-      ["access.read", "Access: Apps and Policies Read"],
       ["access.write", "Access: Apps and Policies Write"],
       ["access-audit-log.read", "Access: Audit Logs Read"],
       ["access-group.write", "Access: Groups Write"],
@@ -80,23 +80,23 @@ export const CF_OAUTH_SCOPE_GROUPS: { title: string; scopes: [id: string, name: 
       ["teams-pii.read", "Zero Trust: PII Read"],
     ],
   },
-  { title: "Account and Billing", scopes: [["account-settings.read", "Account Settings Read"]] },
+  { title: "Account & Billing", scopes: [["account-settings.read", "Account Settings Read"]] },
   {
-    title: "Analytics and Logs",
+    title: "Analytics & Logs",
     scopes: [
       ["account-analytics.read", "Account Analytics Read"],
       ["intel.read", "Intel Read"],
     ],
   },
   {
-    title: "Application Security",
+    title: "App Security",
     scopes: [
       ["firewall-services.write", "Firewall Services Write"],
       ["zone-waf.write", "Zone WAF Write"],
     ],
   },
   {
-    title: "DNS and Zones",
+    title: "DNS & Zones",
     scopes: [
       ["zone.read", "Zone Read"],
       ["zone-settings.write", "Zone Settings Write"],

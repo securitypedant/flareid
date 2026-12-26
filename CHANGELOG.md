@@ -4,6 +4,15 @@ Notable changes to FlareID. This project follows [semantic
 versioning](https://semver.org/) from v1.0.0 onward; until then, minor versions
 may break things.
 
+## [4.27.6] - 2026-12-26
+
+### Fixed
+- **Connect with Cloudflare asked for a scope the Cloudflare dashboard does
+  not offer.** `access.read` cannot be picked when creating an OAuth client
+  (only its zone-level twin of the same name can), so the connection was
+  always refused. FlareID no longer requests it; `access.write` covers it.
+- The scope groups in the set-up steps use the dashboard's headings.
+
 ## [4.27.5] - 2026-12-26
 
 ### Changed
