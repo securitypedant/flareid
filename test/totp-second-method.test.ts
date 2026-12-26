@@ -49,6 +49,28 @@ describe("adding an authenticator app beside another factor", () => {
     expect(JSON.parse(amr)).toEqual(["hwk", "mfa"]);
   });
 
+  it("the same session can enrol again after the authenticator is removed", async () => {
+    const { id, cookie } = await admin(["hwk", "mfa"]);
+    const enrol = async () => {
+      const secret = /manually: <code>([A-Z2-7]+)<\/code>/.exec(await (await get(cookie)).text())![1]!;
+      return SELF.fetch(SETUP, {
+        method: "POST",
+        headers: { Cookie: cookie, Origin: BASE, "Content-Type": "application/x-www-form-urlencoded" },
+        body: new URLSearchParams({ resume: "", code: await totp(secret) }).toString(),
+        redirect: "manual",
+      });
+    };
+    const enabled = async () => (await env.DB.prepare("SELECT mfa_enabled FROM users WHERE id = ?").bind(id).first<{ mfa_enabled: number }>())!.mfa_enabled;
+    expect((await enrol()).status).toBe(200);
+    expect(await enabled()).toBe(1);
+    // Disabled (as /account/mfa/disable leaves the row), then set up again
+    // without signing out: the one-shot guard must not outlive its secret.
+    await env.DB.prepare("UPDATE users SET totp_secret = NULL, mfa_enabled = 0, totp_last_counter = NULL WHERE id = ?").bind(id).run();
+    const again = await enrol();
+    expect(again.headers.get("Location")).not.toBe("/account/mfa/setup");
+    expect(await enabled()).toBe(1);
+  });
+
   it("still sends away someone who has an authenticator app, a finished forced enrolment, or a switched-off factor", async () => {
     const { id, cookie } = await admin(["hwk", "mfa"]);
     const bounced = async (query = "") => {

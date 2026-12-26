@@ -28,6 +28,7 @@ import { finishRegistration, listPasskeys, registrationOptions, removePasskey } 
 import { isFreshlyAuthenticated } from "../lib/step-up.js";
 import { sealMaybe, unsealMaybe } from "../lib/sealed.js";
 import { markConsumed } from "../lib/one-shot.js";
+import { sha256Hex } from "../lib/tokens.js";
 import { PASSKEY_REGISTER_SCRIPT } from "../lib/passkey-scripts.js";
 import { Hono, type Context, type MiddlewareHandler } from "hono";
 import { brandFor } from "../lib/brands.js";
@@ -1722,8 +1723,9 @@ account.post("/account/mfa/setup", async (c) => {
     return c.redirect(`/account/mfa/setup?error=1&resume=${encodeURIComponent(resume)}`, 302);
   }
   // One pending secret, one enrolment: claimed before the credential write so
-  // a replayed submission cannot re-arm the factor.
-  if (!(await markConsumed(c.env, `enroll:${c.get("sessionId")}`))) return c.redirect("/account/mfa/setup", 302);
+  // a replayed submission cannot re-arm the factor. Scoped to the secret, not
+  // just the session: the same session may enrol again after disabling.
+  if (!(await markConsumed(c.env, `enroll:${await sha256Hex(`${c.get("sessionId")}:${secret}`)}`))) return c.redirect("/account/mfa/setup", 302);
 
   // totp_last_counter starts at the code that proved enrolment, so that very
   // code cannot be replayed at /login/mfa or /account/mfa/disable.

@@ -4,6 +4,15 @@ Notable changes to FlareID. This project follows [semantic
 versioning](https://semver.org/) from v1.0.0 onward; until then, minor versions
 may break things.
 
+## [4.27.3] - 2026-12-25
+
+### Fixed
+- **Setting up an authenticator app a second time did nothing.** After
+  enabling and then disabling the authenticator app, setting it up again
+  without signing out returned to the set-up page with no message, however
+  correct the code and password. The replay guard was tied to the session
+  instead of the set-up it protects.
+
 ## [4.27.2] - 2026-12-25
 
 ### Changed
