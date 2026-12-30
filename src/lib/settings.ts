@@ -14,6 +14,8 @@ export interface PasswordPolicy {
   requireLowercase: boolean;
   requireNumber: boolean;
   requireSymbol: boolean;
+  /** Days before a password must be changed at sign-in; 0 = passwords never expire. */
+  maxAgeDays: number;
 }
 
 const DEFAULT_POLICY: PasswordPolicy = {
@@ -22,6 +24,7 @@ const DEFAULT_POLICY: PasswordPolicy = {
   requireLowercase: false,
   requireNumber: false,
   requireSymbol: false,
+  maxAgeDays: 0,
 };
 
 export async function getSetting(env: Env, key: string): Promise<string | null> {
@@ -227,7 +230,7 @@ export async function applyDefaultPasswordToAllUsers(env: Env): Promise<number> 
   const password = await getDefaultPassword(env);
   if (!password) return 0;
   const { hash, salt, iterations } = await hashPassword(password, env);
-  const result = await env.DB.prepare("UPDATE users SET password_hash = ?, password_salt = ?, password_iterations = ?, updated_at = ?")
+  const result = await env.DB.prepare("UPDATE users SET password_hash = ?, password_salt = ?, password_iterations = ?, updated_at = ?, password_changed_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')")
     .bind(hash, salt, iterations, new Date().toISOString())
     .run();
   return Number(result.meta.changes ?? 0);

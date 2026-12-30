@@ -42,21 +42,21 @@ Enable FlareID as a login method on your Access applications. In a policy, match
 SCIM keeps Cloudflare's user list in step with FlareID: new people appear, and people you disable lose access straight away.
 
 1. In Cloudflare, edit the FlareID identity provider, turn on **Enable SCIM** and **Enable user deprovisioning**, and copy the **SCIM Endpoint** and **SCIM Secret**.
-2. In FlareID, go to **Integrations → SCIM provisioning → + New target** and paste them.
+2. In FlareID, open the Cloudflare Access app under **Applications**, go to its **Provisioning** tab and paste them. If you have no such app, use **Applications → New SCIM app**.
 3. Select **Test connection**, then **Sync all now**.
 
 See [SCIM provisioning](scim.md) for scope and tuning.
 
 ## Also see
 
-- [Cloudflare One](cloudflare-one.md): sync gateway lists, check device posture and risk scores at sign-in, and protect the admin console with Access.
+- [Cloudflare](cloudflare-one.md): sync gateway lists, check device posture and risk scores at sign-in, and protect the admin console with Access.
 - [SAML apps](saml.md): use SAML with Access instead of OIDC.
 
 ## Sign out of Access too
 
 Cloudflare Access doesn't take part in OIDC sign-out, so signing out of FlareID leaves the Access session alive, and the next visit to an Access app signs the person straight back in. To end both with one sign-out:
 
-1. Go to **Integrations → Cloudflare One**.
+1. Go to **Integrations → Cloudflare**.
 2. Under **Connect your Zero Trust account**, enter your **Zero Trust team name** and tick **Sign people out of Cloudflare Access too**.
 3. Select **Save**.
 

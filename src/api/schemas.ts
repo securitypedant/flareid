@@ -45,6 +45,14 @@ export const UserSchema = z
     email_otp_enabled: z.boolean().openapi({ description: "Email one-time codes are enrolled as a second factor." }),
     sms_otp_enabled: z.boolean().openapi({ description: "SMS one-time codes are enrolled as a second factor." }),
     security_questions_enabled: z.boolean().openapi({ description: "Security questions are set as a second factor." }),
+    must_change_password: z.boolean().openapi({ description: "They choose a new password at the next sign-in." }),
+    password_reset_blocked: z.boolean().openapi({ description: "The self-service forgot-password link sends them nothing." }),
+    password_never_expires: z.boolean().openapi({ description: "Exempt from the password policy's maxAgeDays." }),
+    mfa_required: z.boolean().openapi({ description: "A second factor is required whatever their authentication policy says." }),
+    password_changed_at: z.string().nullable().openapi({ description: "When the password was last set." }),
+    active_until: z.string().nullable().openapi({ description: "When the account goes inactive on its own; null = no end time." }),
+    source: z.string().nullable().openapi({ description: "The inbound SCIM source that provisioned the account; null for a local account." }),
+    source_detached: z.boolean().openapi({ description: "Detached from its source: local, and the source's writes to it are refused." }),
     second_factors: z
       .array(z.enum(["totp", "passkey", "email_otp", "sms_otp", "security_questions"]))
       .openapi({ description: "Every second factor enrolled: an authenticator app, at least one passkey, email codes, SMS codes and security questions (the last two do not count for administrators). Empty when there is none." }),
@@ -155,6 +163,7 @@ export const PasswordPolicySchema = z
     requireLowercase: z.boolean().optional(),
     requireNumber: z.boolean().optional(),
     requireSymbol: z.boolean().optional(),
+    maxAgeDays: z.number().int().optional().openapi({ description: "Days before a password must be changed at sign-in; 0 or omitted = never." }),
   })
   .openapi("PasswordPolicy");
 

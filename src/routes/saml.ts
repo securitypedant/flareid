@@ -1,3 +1,4 @@
+import { PASSWORD_CHANGE_PATH, passwordChangeHolds } from "../lib/password-state.js";
 import { canSignIn } from "../lib/admin-roles.js";
 import { isConsumed, markConsumed } from "../lib/one-shot.js";
 import { isAdministrator, secondFactorGate } from "../lib/auth-policy.js";
@@ -146,6 +147,8 @@ saml.get("/saml/idp-initiated", async (c) => {
   // 'login' re-authenticates, 'enrol' goes to factor setup and retries the link.
   if (gate === "login") return c.redirect(`/login?next=${encodeURIComponent(self.pathname + self.search)}`, 302);
   if (gate === "enrol") return c.redirect("/account/mfa/setup", 302);
+  // A password that must be changed comes first; the link is retried afterwards.
+  if (await passwordChangeHolds(c.env, user, session.amr)) return c.redirect(PASSWORD_CHANGE_PATH, 302);
 
   // App assignment: a restricted SP is not for this user. There is no
   // AuthnRequest to answer, so the denial is a page, not a posted status.
@@ -442,7 +445,8 @@ async function continueSsoRequest(
     const user = session ? await getUserById(c.env, session.userId) : null;
     const gate = session && user ? await secondFactorGate(c.env, user, session.amr) : "ok";
     // A session that did not use the second factor the user's policy needs is not reused: they sign in again.
-    if (session && user && user.status === "active" && gate !== "login" && (await canSignIn(c.env, user.id))) {
+    // Nor is one that owes a password change: signing in again parks the request until it is changed.
+    if (session && user && user.status === "active" && gate !== "login" && (await canSignIn(c.env, user.id)) && !(await passwordChangeHolds(c.env, user, session.amr))) {
       // App assignment: the user is authenticated, but this SP is restricted
       // to groups they are not in - a protocol-level RequestDenied, same
       // delivery as every other refusal here.

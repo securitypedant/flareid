@@ -1,3 +1,5 @@
+import { isSourceOwned } from "../lib/scim-sources.js";
+import { diffList, diffRows, withChanges } from "../lib/audit-diff.js";
 import type { Env } from "../env.js";
 import { MAX_RULE_BYTES, MAX_RULE_CONDITIONS, isExprCondition, parseRule, userMatchesRule } from "../lib/groups.js";
 import { SUPER_ADMINS_GROUP } from "../lib/middleware.js";
@@ -89,6 +91,7 @@ export async function updateGroup(ctx: ServiceCtx, id: number, input: GroupInput
   if (!current) throw new ServiceError(404, "Not found");
   await assertMayTouchGroup(ctx, id);
   if (current.system) throw new ServiceError(400, `"${current.name}" is a system group and cannot be edited.`);
+  if (isSourceOwned(current) && input.name !== current.name) throw new ServiceError(400, `"${current.name}" comes from a SCIM source, which owns its name. Rename it at the source, or detach the group first.`);
   checkName(input, current.name);
   await assertRuleAllowed(ctx.env, input.rule);
   if (await ctx.env.DB.prepare("SELECT id FROM groups WHERE name = ? AND id != ?").bind(input.name, id).first()) {
@@ -126,12 +129,20 @@ export async function updateGroup(ctx: ServiceCtx, id: number, input: GroupInput
       input.cfListSync && !current.system ? 1 : 0,
       id
     ),
-    // A dynamic group holds no explicit rows; a static one holds exactly this set.
-    ctx.env.DB.prepare("DELETE FROM group_members WHERE group_id = ?").bind(id),
-    ...[...new Set(members)].map((uid) => ctx.env.DB.prepare("INSERT INTO group_members (group_id, user_id) VALUES (?, ?)").bind(id, uid)),
+    // A dynamic group holds no explicit rows; a static one holds exactly this
+    // set - plus, on a group a source owns, the members the source placed,
+    // which are not this save's to remove.
+    ctx.env.DB.prepare(`DELETE FROM group_members WHERE group_id = ?${isSourceOwned(current) && !input.rule ? " AND by_source = 0" : ""}`).bind(id),
+    ...[...new Set(members)].map((uid) => ctx.env.DB.prepare("INSERT OR IGNORE INTO group_members (group_id, user_id) VALUES (?, ?)").bind(id, uid)),
   ]);
 
-  await audit(ctx, "group.updated", input.name, input.rule ? { rule: input.rule } : undefined);
+  // What changed, so the group's history says more than "updated": every
+  // field that differs, and who joined or left with this save.
+  const after = await getGroupById(ctx.env, id);
+  const upns = async (ids: number[]) =>
+    ids.length ? (await ctx.env.DB.prepare("SELECT upn FROM users WHERE id IN (SELECT value FROM json_each(?)) ORDER BY upn").bind(JSON.stringify(ids)).all<{ upn: string }>()).results.map((u) => u.upn) : [];
+  const memberChanges = input.rule ? {} : diffList("members", await upns(before.map((b) => b.user_id)), await upns([...new Set(members)]));
+  await audit(ctx, "group.updated", input.name, withChanges(undefined, diffRows({ ...current }, { ...(after ?? current) }), memberChanges));
   await afterResponse(ctx, async (later) => {
     await syncGroupBestEffort(later, id);
     // Members this edit removed are re-pushed: leaving a SCIM-scoped group can take them out of scope.
@@ -167,7 +178,8 @@ export async function deleteGroup(ctx: ServiceCtx, id: number): Promise<GroupRow
   const group = await getGroupById(ctx.env, id);
   if (!group) throw new ServiceError(404, "Not found");
   if (group.name === SUPER_ADMINS_GROUP) throw new ServiceError(400, `The ${SUPER_ADMINS_GROUP} group cannot be deleted.`);
-  if (group.system) throw new ServiceError(400, `"${group.name}" is a system group and cannot be deleted.`);
+  if (group.system || group.builtin) throw new ServiceError(400, `"${group.name}" is a built-in group and cannot be deleted.`);
+  if (isSourceOwned(group)) throw new ServiceError(400, `"${group.name}" comes from a SCIM source, which would only create it again. Remove it at the source, or detach the group first.`);
   await assertMayTouchGroup(ctx, id);
   const { results: members } = await ctx.env.DB.prepare("SELECT user_id FROM group_members WHERE group_id = ?").bind(id).all<{ user_id: number }>();
   // Local first with the remote id queued in the same batch, as for users.
@@ -203,7 +215,8 @@ export async function addGroupMembers(ctx: ServiceCtx, id: number, userIds: numb
   // RETURNING, not meta.changes: the access-history trigger's writes count as changes too.
   const results = await ctx.env.DB.batch(userIds.map((uid) => ctx.env.DB.prepare("INSERT OR IGNORE INTO group_members (group_id, user_id) VALUES (?, ?) RETURNING user_id").bind(id, uid)));
   const added = results.reduce((n, r) => n + r.results.length, 0);
-  await audit(ctx, "group.members_added", group.name, { count: added });
+  const addedUpns = (await ctx.env.DB.prepare("SELECT upn FROM users WHERE id IN (SELECT value FROM json_each(?)) ORDER BY upn LIMIT 25").bind(JSON.stringify(results.flatMap((r) => r.results.map((x) => (x as { user_id: number }).user_id)))).all<{ upn: string }>()).results.map((u) => u.upn);
+  await audit(ctx, "group.members_added", group.name, { count: added, ...(addedUpns.length ? { users: addedUpns } : {}) });
   await afterResponse(ctx, async (later) => {
     await syncGroupBestEffort(later, id);
     if (await scimConfigured(later.env)) await pushUsersById(later.env, userIds);
@@ -219,6 +232,10 @@ export async function removeGroupMember(ctx: ServiceCtx, id: number, uid: number
   await assertMayTouchGroup(ctx, id);
   await assertMayTouchUser(ctx, uid);
   const user = await ctx.env.DB.prepare("SELECT upn FROM users WHERE id = ?").bind(uid).first<{ upn: string }>();
+  // Someone the group's source placed is the source's to remove.
+  if (isSourceOwned(group) && (await ctx.env.DB.prepare("SELECT by_source FROM group_members WHERE group_id = ? AND user_id = ?").bind(id, uid).first<{ by_source: number }>())?.by_source) {
+    throw new ServiceError(400, `${user?.upn ?? "That person"} was put in "${group.name}" by its SCIM source. Remove them at the source, or detach the group first.`);
+  }
   await ctx.env.DB.prepare("DELETE FROM group_members WHERE group_id = ? AND user_id = ?").bind(id, uid).run();
   await audit(ctx, "group.member_removed", group.name, { user: user?.upn });
   await afterResponse(ctx, async (later) => {
@@ -260,7 +277,7 @@ export async function removeGroupManager(ctx: ServiceCtx, id: number, uid: numbe
  * for a dynamic one - optionally filtered by name, UPN or username, one page
  * at a time, so "is this person in the group?" has an answer at any size.
  */
-export async function groupMembers(env: Env, group: GroupRow, search: string, limit: number, offset: number): Promise<{ total: number; rows: UserRow[] }> {
+export async function groupMembers(env: Env, group: GroupRow, search: string, limit: number, offset: number): Promise<{ total: number; rows: (UserRow & { by_source?: number })[] }> {
   const rule = parseRule(group.rule);
   const needle = search.trim().toLowerCase();
   if (rule) {
@@ -272,7 +289,7 @@ export async function groupMembers(env: Env, group: GroupRow, search: string, li
   const like = `%${needle}%`;
   const where = "FROM group_members gm JOIN users u ON u.id = gm.user_id WHERE gm.group_id = ? AND (lower(u.display_name) LIKE ? OR lower(u.upn) LIKE ? OR u.username LIKE ?)";
   const total = (await env.DB.prepare(`SELECT COUNT(*) AS n ${where}`).bind(group.id, like, like, like).first<{ n: number }>())?.n ?? 0;
-  const rows = (await env.DB.prepare(`SELECT u.* ${where} ORDER BY u.display_name LIMIT ? OFFSET ?`).bind(group.id, like, like, like, limit, offset).all<UserRow>()).results;
+  const rows = (await env.DB.prepare(`SELECT u.*, gm.by_source ${where} ORDER BY u.display_name LIMIT ? OFFSET ?`).bind(group.id, like, like, like, limit, offset).all<UserRow & { by_source: number }>()).results;
   return { total, rows };
 }
 
@@ -323,4 +340,19 @@ export async function bulkAddMembers(ctx: ServiceCtx, ids: number[], userIds: nu
   }
   await audit(ctx, "group.bulk_members_added", undefined, { groups: editable.map((g) => g.name), people: userIds.length, added, skipped });
   return { applied: editable.map((g) => g.name), skipped, added };
+}
+
+/**
+ * Detaches a group from its SCIM source (it becomes local: its name and every
+ * member are editable here, and the source's writes to it are refused) or
+ * attaches it again.
+ */
+export async function setGroupSourceDetached(ctx: ServiceCtx, id: number, detached: boolean): Promise<void> {
+  const group = await getGroupById(ctx.env, id);
+  if (!group) throw new ServiceError(404, "Not found");
+  await assertMayTouchGroup(ctx, id);
+  if (group.source_feed_id === null) throw new ServiceError(400, "This group does not come from a SCIM source.");
+  if (Boolean(group.source_detached) === detached) return;
+  await ctx.env.DB.prepare("UPDATE groups SET source_detached = ? WHERE id = ?").bind(detached ? 1 : 0, id).run();
+  await audit(ctx, detached ? "group.source_detached" : "group.source_attached", group.name);
 }

@@ -46,4 +46,4 @@ curl -X POST https://idp.example.com/api/v1/backup/restore \
 | Database lost or corrupted | Create a new database, apply migrations, restore the latest backup. |
 | Locked out of every admin account | Use the emergency administrator reset in the [API](api.md#emergency-access) with the bootstrap token. |
 | `BOOTSTRAP_TOKEN` lost | Set a new one with `npx wrangler secret put BOOTSTRAP_TOKEN`. |
-| `KEY_ENCRYPTION_KEY` lost | Passwords still work, but stored credentials, such as SCIM secrets and the Cloudflare One API token, must be entered again. |
+| `KEY_ENCRYPTION_KEY` lost | Passwords still work, but stored credentials, such as SCIM secrets and the Cloudflare API token, must be entered again. |

@@ -255,6 +255,36 @@ describe("applications", () => {
     expect((await call(other, "GET", "/api/v1/users")).status).toBe(401);
   });
 
+  it("rolls an API key: new value, same key, old value dead", async () => {
+    const { apiKey } = await bootstrapInstance();
+    const old = await keyWith(apiKey, "users:read");
+    const before = (await call(apiKey, "GET", "/api/v1/api-keys")).body.api_keys.find((k: { scopes: string[] }) => k.scopes.includes("users:read"));
+
+    // A key cannot roll one that carries more than it holds.
+    const keys = await keyWith(apiKey, "api_keys:write");
+    const admin = (await call(apiKey, "GET", "/api/v1/api-keys")).body.api_keys.find((k: { scopes: string[] }) => k.scopes.includes("admin"));
+    expect((await call(keys, "POST", `/api/v1/api-keys/${admin.id}/roll`)).status).toBe(403);
+    expect((await call(apiKey, "GET", "/api/v1/users")).status).toBe(200);
+
+    const rolled = await call(apiKey, "POST", `/api/v1/api-keys/${before.id}/roll`);
+    expect(rolled.status).toBe(200);
+    expect(rolled.body).toMatchObject({ ok: true, id: before.id, name: before.name });
+    expect(rolled.body.token).toMatch(/^flareid_sk_/);
+    expect(rolled.body.token).not.toBe(old);
+    expect((await call(old, "GET", "/api/v1/users")).status).toBe(401);
+    expect((await call(rolled.body.token, "GET", "/api/v1/users")).status).toBe(200);
+    // Still read-only: the permissions came along.
+    expect((await call(rolled.body.token, "POST", "/api/v1/users", { username: "x" })).status).toBe(403);
+
+    const after = (await call(apiKey, "GET", "/api/v1/api-keys")).body.api_keys.find((k: { id: number }) => k.id === before.id);
+    expect(after.scopes).toEqual(before.scopes);
+    expect(after.prefix).not.toBe(before.prefix);
+
+    expect((await call(apiKey, "DELETE", `/api/v1/api-keys/${before.id}`)).status).toBe(200);
+    expect((await call(apiKey, "POST", `/api/v1/api-keys/${before.id}/roll`)).status).toBe(409);
+    expect((await call(apiKey, "POST", "/api/v1/api-keys/99999/roll")).status).toBe(404);
+  });
+
   it("removes an unused domain and refuses one in use", async () => {
     const { apiKey } = await bootstrapInstance();
     await call(apiKey, "POST", "/api/v1/domains", { domain: "spare.test" });

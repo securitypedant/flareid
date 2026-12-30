@@ -1,4 +1,4 @@
-import { logoutDestination } from "../lib/access-logout.js";
+import { accessLogoutPlan } from "../lib/access-logout.js";
 import { canSignIn } from "../lib/admin-roles.js";
 import { isFactorEnabled, mfaRequiredFor, secondFactorGate, userHasPasskey, isAdministrator, policyForUser } from "../lib/auth-policy.js";
 import { deviceCertVerified } from "../lib/cfone.js";
@@ -47,6 +47,8 @@ import { samlPostForm } from "../lib/saml/post-form.js";
 import { isMfaRequired, isSetupCompleted } from "../lib/settings.js";
 import { isSuperAdmin } from "../lib/middleware.js";
 import { logAudit } from "../lib/audit.js";
+import { withLifetimeApplied } from "../lib/account-lifetime.js";
+import { PASSWORD_CHANGE_PATH, passwordChangeHolds } from "../lib/password-state.js";
 import { clearLoginAttempts, clearMfaAttempts, getClientIp, loginRateKey, recordLoginAttempt, recordMfaAttempt, recordRateAttempt } from "../lib/rate-limit.js";
 import { hasUnusedBackupCodes, verifyAndConsumeBackupCode } from "../lib/backup-codes.js";
 import { isDeviceTrusted, trustDevice } from "../lib/trusted-devices.js";
@@ -162,7 +164,10 @@ login.post("/logout", async (c) => {
   for (const sc of clearSessionCookies()) c.header("Set-Cookie", sc, { append: true });
   // With CF_TEAM_DOMAIN set, the last hop is Cloudflare Access's logout
   // (returnTo = this /login), so an Access session doesn't sign them back in.
-  const next = await logoutDestination(c.env, c.req.url);
+  // When Access would refuse to come back here, its logout is loaded in a
+  // frame on the interstitial instead (lib/access-logout.ts).
+  const { next, frame } = await accessLogoutPlan(c.env, c.req.url);
+  if (frame) targets.push(frame);
   if (targets.length) {
     // The iframes finish first; then the page navigates to `next`.
     const { html, frameSrc } = frontchannelLogoutPage(c.get("appName"), targets, next, await requestLocale(c));
@@ -252,6 +257,14 @@ export async function completeLoginFlow(
     return { outcome: { type: "redirect", to: `/account/mfa/setup?resume=${resumeFlowId}` }, setCookies };
   }
 
+  // "Must change password at next sign-in", or a password past its maximum
+  // age: the flow is parked the same way until a new password is chosen.
+  const pwUser = await getUserById(env, userId);
+  if (pwUser && (await passwordChangeHolds(env, pwUser, amr))) {
+    const resumeFlowId = await storeLoginFlow(env, { ...flow, resumeFor: userId });
+    return { outcome: { type: "redirect", to: `${PASSWORD_CHANGE_PATH}?resume=${resumeFlowId}` }, setCookies };
+  }
+
   if (flow.kind === "direct") return { outcome: { type: "redirect", to: safeNextPath(flow.next) }, setCookies };
 
   if (flow.kind === "saml") {
@@ -314,7 +327,8 @@ login.post("/login", async (c) => {
   // Recording before verifying keeps the increment and the limit decision
   // atomic - a burst can never see a stale under-limit count.
   const resolution = await resolveLoginIdentifier(c.env, upn);
-  const user = resolution.user;
+  // An account past its active period is inactive from that moment (lib/account-lifetime.ts).
+  const user = await withLifetimeApplied(c.env, resolution.user);
   const rateKey = loginRateKey(upn, user);
 
   if (await recordLoginAttempt(c.env, rateKey, ip)) {

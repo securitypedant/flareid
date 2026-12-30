@@ -29,7 +29,7 @@ To make someone an administrator, add them to a group that has a role.
 | Group | Areas |
 |---|---|
 | Directory | Users, Groups, Domains, Schemas, Import and reset |
-| Applications | OIDC clients, SAML apps, SCIM provisioning, LDAP apps, Federation, Email, Cloudflare One, Shared signals |
+| Applications | OIDC clients, SAML apps, SCIM provisioning, LDAP apps, Federation, Email, Cloudflare, Shared signals |
 | Platform | API keys, Security settings and policies, Branding, Signing keys, Roles |
 | Monitoring | Log, Overview and performance (read only) |
 

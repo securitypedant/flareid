@@ -4,7 +4,7 @@ Generated from the route definitions by `npm run docs:api`; do not edit by hand.
 The same document is served by every deployment at `GET /api/v1/openapi.json` (no token needed), and is in [openapi.json](openapi.json).
 See [api.md](api.md) for authentication, permissions and worked examples.
 
-API version 4.27.6.
+API version 4.27.7.
 
 ## Contents
 
@@ -152,6 +152,13 @@ Request body:
 |---|---|---|---|
 | `given_name` | string | yes |  |
 | `family_name` | string | no |  |
+| `display_name` | string | no | The shown name. Omitted, it follows the first and last name (unless already customised); an empty string resets it to them. |
+| `must_change_password` | boolean | no | They choose a new password at the next sign-in; clears itself once they do. |
+| `password_reset_blocked` | boolean | no | The self-service forgot-password link sends them nothing. |
+| `password_never_expires` | boolean | no | Exempt from the password policy's maxAgeDays. |
+| `mfa_required` | boolean | no | A second factor is required at sign-in whatever their authentication policy says. |
+| `active_until` | string \| null | no | When the account goes inactive on its own (ISO 8601, in the future); null removes the end time. Setting it activates the account. |
+| `source_detached` | boolean | no | Detach the account from its inbound SCIM source (it becomes local, and the source's writes to it are refused) or attach it again. |
 | `email` | string \| null | no | Where email for the account goes, when not the UPN; null or empty clears it. |
 | `emails` | object[] | no | The complete contact-address list (work/home/aliases), replacing what is there; the marked or first entry is the primary that `email` claims and mail goes to. Takes precedence over `email`. |
 | `schema_id` | integer | no |  |
@@ -227,6 +234,14 @@ Response `200`:
 | `email_otp_enabled` | boolean | yes | Email one-time codes are enrolled as a second factor. |
 | `sms_otp_enabled` | boolean | yes | SMS one-time codes are enrolled as a second factor. |
 | `security_questions_enabled` | boolean | yes | Security questions are set as a second factor. |
+| `must_change_password` | boolean | yes | They choose a new password at the next sign-in. |
+| `password_reset_blocked` | boolean | yes | The self-service forgot-password link sends them nothing. |
+| `password_never_expires` | boolean | yes | Exempt from the password policy's maxAgeDays. |
+| `mfa_required` | boolean | yes | A second factor is required whatever their authentication policy says. |
+| `password_changed_at` | string \| null | yes | When the password was last set. |
+| `active_until` | string \| null | yes | When the account goes inactive on its own; null = no end time. |
+| `source` | string \| null | yes | The inbound SCIM source that provisioned the account; null for a local account. |
+| `source_detached` | boolean | yes | Detached from its source: local, and the source's writes to it are refused. |
 | `second_factors` | "totp" \| "passkey" \| "email_otp" \| "sms_otp" \| "security_questions"[] | yes | Every second factor enrolled: an authenticator app, at least one passkey, email codes, SMS codes and security questions (the last two do not count for administrators). Empty when there is none. |
 | `job_title` | string | yes |  |
 | `department` | string | yes |  |
@@ -267,6 +282,13 @@ Request body:
 | `identifier` | string | no |  |
 | `given_name` | string | no |  |
 | `family_name` | string | no |  |
+| `display_name` | string | no | The shown name. Omitted, it follows the first and last name (unless already customised); an empty string resets it to them. |
+| `must_change_password` | boolean | no | They choose a new password at the next sign-in; clears itself once they do. |
+| `password_reset_blocked` | boolean | no | The self-service forgot-password link sends them nothing. |
+| `password_never_expires` | boolean | no | Exempt from the password policy's maxAgeDays. |
+| `mfa_required` | boolean | no | A second factor is required at sign-in whatever their authentication policy says. |
+| `active_until` | string \| null | no | When the account goes inactive on its own (ISO 8601, in the future); null removes the end time. Setting it activates the account. |
+| `source_detached` | boolean | no | Detach the account from its inbound SCIM source (it becomes local, and the source's writes to it are refused) or attach it again. |
 | `email` | string \| null | no | Where email for the account goes, when not the UPN; null or empty clears it. |
 | `emails` | object[] | no | The complete contact-address list (work/home/aliases), replacing what is there; the marked or first entry is the primary that `email` claims and mail goes to. Takes precedence over `email`. |
 | `schema_id` | integer | no |  |
@@ -294,6 +316,14 @@ Response `200`:
 | `email_otp_enabled` | boolean | yes | Email one-time codes are enrolled as a second factor. |
 | `sms_otp_enabled` | boolean | yes | SMS one-time codes are enrolled as a second factor. |
 | `security_questions_enabled` | boolean | yes | Security questions are set as a second factor. |
+| `must_change_password` | boolean | yes | They choose a new password at the next sign-in. |
+| `password_reset_blocked` | boolean | yes | The self-service forgot-password link sends them nothing. |
+| `password_never_expires` | boolean | yes | Exempt from the password policy's maxAgeDays. |
+| `mfa_required` | boolean | yes | A second factor is required whatever their authentication policy says. |
+| `password_changed_at` | string \| null | yes | When the password was last set. |
+| `active_until` | string \| null | yes | When the account goes inactive on its own; null = no end time. |
+| `source` | string \| null | yes | The inbound SCIM source that provisioned the account; null for a local account. |
+| `source_detached` | boolean | yes | Detached from its source: local, and the source's writes to it are refused. |
 | `second_factors` | "totp" \| "passkey" \| "email_otp" \| "sms_otp" \| "security_questions"[] | yes | Every second factor enrolled: an authenticator app, at least one passkey, email codes, SMS codes and security questions (the last two do not count for administrators). Empty when there is none. |
 | `job_title` | string | yes |  |
 | `department` | string | yes |  |
@@ -841,6 +871,7 @@ Request body:
 |---|---|---|---|
 | `name` | string | no |  |
 | `rule` | GroupRule | no | A dynamic group's membership rule: every condition must hold. |
+| `source_detached` | boolean | no | Detach the group from its inbound SCIM source (its name and members become editable, and the source's writes to it are refused) or attach it again. |
 | `description` | string | no |  |
 | `requestable` | boolean | no | Whether people may ask for membership on My account; only a static group can be. |
 | `cf_list_sync` | boolean | no | Keep the member emails in a Cloudflare One gateway list (the Cloudflare One connection must be configured). |
@@ -3706,6 +3737,14 @@ Response `200`:
 | `email_otp_enabled` | boolean | yes | Email one-time codes are enrolled as a second factor. |
 | `sms_otp_enabled` | boolean | yes | SMS one-time codes are enrolled as a second factor. |
 | `security_questions_enabled` | boolean | yes | Security questions are set as a second factor. |
+| `must_change_password` | boolean | yes | They choose a new password at the next sign-in. |
+| `password_reset_blocked` | boolean | yes | The self-service forgot-password link sends them nothing. |
+| `password_never_expires` | boolean | yes | Exempt from the password policy's maxAgeDays. |
+| `mfa_required` | boolean | yes | A second factor is required whatever their authentication policy says. |
+| `password_changed_at` | string \| null | yes | When the password was last set. |
+| `active_until` | string \| null | yes | When the account goes inactive on its own; null = no end time. |
+| `source` | string \| null | yes | The inbound SCIM source that provisioned the account; null for a local account. |
+| `source_detached` | boolean | yes | Detached from its source: local, and the source's writes to it are refused. |
 | `second_factors` | "totp" \| "passkey" \| "email_otp" \| "sms_otp" \| "security_questions"[] | yes | Every second factor enrolled: an authenticator app, at least one passkey, email codes, SMS codes and security questions (the last two do not count for administrators). Empty when there is none. |
 | `job_title` | string | yes |  |
 | `department` | string | yes |  |
@@ -3978,6 +4017,7 @@ Bearer tokens for this API.
 | `POST` | `/api/v1/api-keys` | `admin` | Mint an API key |
 | `PATCH` | `/api/v1/api-keys/{id}` | `api_keys:write` | Rename an API key or change its permissions |
 | `DELETE` | `/api/v1/api-keys/{id}` | `api_keys:write` | Revoke an API key |
+| `POST` | `/api/v1/api-keys/{id}/roll` | `api_keys:write` | Roll an API key |
 
 ### `GET /api/v1/api-keys`
 
@@ -4027,7 +4067,7 @@ Errors: `400`, `401`, `403` (`{ "error", "message" }`).
 
 Rename an API key or change its permissions.
 
-Takes effect on the key's next request. The token itself never changes - rotate by revoking and minting a new one. Revoked keys are read-only.
+Takes effect on the key's next request. The token itself does not change - see the roll operation for that. Revoked keys are read-only.
 
 Permission: `api_keys:write`
 
@@ -4073,6 +4113,29 @@ Response `200`:
 | `ok` | true | yes |  |
 
 Errors: `400`, `401`, `403`, `404` (`{ "error", "message" }`).
+
+### `POST /api/v1/api-keys/{id}/roll`
+
+Roll an API key.
+
+Gives the key a new value, returned once. Its id, name, permissions and expiry stay; the old value stops working immediately. The caller must hold every scope the key carries. A key can roll itself.
+
+Permission: `api_keys:write`
+
+| Parameter | In | Required | Description |
+|---|---|---|---|
+| `id` | path | yes | Numeric id. |
+
+Response `200`:
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `ok` | true | yes |  |
+| `id` | number | yes |  |
+| `name` | string | yes |  |
+| `token` | string | yes |  |
+
+Errors: `400`, `401`, `403`, `404`, `409` (`{ "error", "message" }`).
 
 ## Branding
 
@@ -4657,6 +4720,7 @@ Request body:
 | `requireLowercase` | boolean | no |  |
 | `requireNumber` | boolean | no |  |
 | `requireSymbol` | boolean | no |  |
+| `maxAgeDays` | integer | no | Days before a password must be changed at sign-in; 0 or omitted = never. |
 
 Response `200`:
 

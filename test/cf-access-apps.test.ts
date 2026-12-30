@@ -378,3 +378,107 @@ describe("sync cadence", () => {
     expect(bad.status).toBe(400);
   });
 });
+
+describe("Access applications card", () => {
+  it("shows 15 a page, searches name and hostname, and saving returns to the same page", async () => {
+    const { apiKey } = await bootstrapInstance();
+    await configure(apiKey);
+    const now = new Date().toISOString();
+    await env.DB.batch(
+      Array.from({ length: 20 }, (_, i) => {
+        const n = String(i + 1).padStart(2, "0");
+        return env.DB.prepare("INSERT INTO cf_access_apps (cf_app_id, name, type, hostname, synced_at, updated_at) VALUES (?, ?, 'self_hosted', ?, ?, ?)").bind(`cf-${n}`, `App ${n}`, i === 19 ? "wiki.corp.test" : `app${n}.corp.test`, now, now);
+      })
+    );
+    const cookie = await adminCookie();
+    const page = async (query = "") => (await SELF.fetch(`${BASE}/admin/integrations/cf-one${query}`, { headers: { Cookie: cookie } })).text();
+    const rows = (html: string) => (html.match(/id="cfapp-\d+"/g) ?? []).length;
+
+    const first = await page();
+    // The page is tabbed: connection, list sync, and the applications on their own tab.
+    for (const tab of ["connection", "list-sync", "applications"]) expect(first).toContain(`data-tab="${tab}"`);
+    expect(first.indexOf('data-tab-panel="applications"')).toBeLessThan(first.indexOf('id="access-apps"'));
+    expect(first.indexOf('data-tab-panel="list-sync"')).toBeGreaterThan(first.indexOf("Put the admin console behind Access"));
+    expect(rows(first)).toBe(15);
+    expect(first).toContain("Page 1 of 2");
+    expect(first).toContain("page=2#access-apps");
+    expect(rows(await page("?page=2"))).toBe(5);
+
+    const found = await page("?apps_q=WIKI");
+    expect(rows(found)).toBe(1);
+    expect(found).toContain("App 20");
+    expect(found).toContain("1 of 20 applications");
+    expect(await page("?apps_q=nothing-like-this")).toContain("No application matches");
+
+    const id = (await env.DB.prepare("SELECT id FROM cf_access_apps WHERE name = 'App 16'").first<{ id: number }>())!.id;
+    const saved = await SELF.fetch(`${BASE}/admin/integrations/cf-one/apps/${id}`, { method: "POST", headers: { ...FORM, Cookie: cookie }, body: new URLSearchParams({ granting_group_id: "", apps_q: "app", page: "2" }).toString(), redirect: "manual" });
+    expect(saved.headers.get("Location")).toBe("/admin/integrations/cf-one?saved=1&apps_q=app&page=2#access-apps");
+  });
+});
+
+describe("Access apps beyond the Cloudflare page", () => {
+  it("reads the hostname from destinations when an app has no domain", async () => {
+    const { accessAppHostname } = await import("../src/lib/cfone.js");
+    expect(accessAppHostname({ self_hosted_domains: ["a.example.com"], domain: "b.example.com" })).toBe("a.example.com");
+    expect(accessAppHostname({ destinations: [{ type: "private", uri: "10.0.0.0/8" }, { type: "public", uri: "agents.example.com/admin" }] })).toBe("agents.example.com/admin");
+    expect(accessAppHostname({ domain: "b.example.com" })).toBe("b.example.com");
+    expect(accessAppHostname({})).toBe("");
+  });
+
+  it("finds the address of an app that protects a Worker: its custom domain, else workers.dev", async () => {
+    const { apiKey } = await bootstrapInstance();
+    await configure(apiKey);
+    stubCfApi((url) => {
+      const path = url.pathname.replace("/client/v4/accounts/acct-1", "");
+      const ok = (result: unknown) => Response.json({ success: true, errors: [], result });
+      if (path === "/access/apps") {
+        return ok([
+          { id: "cf-w1", name: "Agents Admin", type: "self_hosted", destinations: [{ type: "worker", worker_id: "aaaa1111" }] },
+          { id: "cf-w2", name: "Dev Tool", type: "self_hosted", destinations: [{ type: "worker", worker_id: "bbbb2222" }] },
+          { id: "cf-w3", name: "Hidden Worker", type: "self_hosted", destinations: [{ type: "worker", worker_id: "cccc3333" }] },
+        ]);
+      }
+      if (path === "/workers/scripts") return ok([{ id: "agents-admin", tag: "aaaa1111" }, { id: "dev-tool", tag: "bbbb2222" }, { id: "hidden", tag: "cccc3333" }]);
+      if (path === "/workers/domains") return ok([{ hostname: "agents.corp.test", service: "agents-admin", enabled: true }]);
+      if (path === "/workers/subdomain") return ok({ subdomain: "corp" });
+      if (path === "/workers/scripts/dev-tool/subdomain") return ok({ enabled: true });
+      if (path === "/workers/scripts/hidden/subdomain") return ok({ enabled: false });
+      return ok([]);
+    });
+    expect((await apiCall("/api/v1/integrations/cloudflare-one/access-apps/sync", { token: apiKey, method: "POST" })).status).toBe(200);
+    const { results } = await env.DB.prepare("SELECT name, hostname FROM cf_access_apps ORDER BY name").all();
+    expect(results).toEqual([
+      { name: "Agents Admin", hostname: "agents.corp.test" },
+      { name: "Dev Tool", hostname: "dev-tool.corp.workers.dev" },
+      { name: "Hidden Worker", hostname: "" },
+    ]);
+  });
+
+  it("lists mapped Access apps on Applications, and opens the App Launcher for the Cloudflare Access client", async () => {
+    const { apiKey, domain } = await bootstrapInstance();
+    await configure(apiKey);
+    const gid = await makeGroup(apiKey, "Field Team");
+    const uid = await seedUser(apiKey, "rita");
+    await env.DB.prepare("INSERT INTO group_members (group_id, user_id) VALUES (?, ?)").bind(gid, uid).run();
+    const now = new Date().toISOString();
+    await env.DB.batch([
+      env.DB.prepare("INSERT INTO cf_access_apps (cf_app_id, name, type, hostname, granting_group_id, synced_at, updated_at) VALUES ('cf-a', 'Echo Radio', 'self_hosted', 'echo.corp.test', ?, ?, ?)").bind(gid, now, now),
+      env.DB.prepare("INSERT INTO cf_access_apps (cf_app_id, name, type, hostname, granting_group_id, synced_at, updated_at) VALUES ('cf-b', 'Agents Admin', 'self_hosted', '', ?, ?, ?)").bind(gid, now, now),
+      env.DB.prepare("INSERT INTO cf_access_apps (cf_app_id, name, type, hostname, synced_at, updated_at) VALUES ('cf-c', 'Unmapped App', 'self_hosted', 'x.corp.test', ?, ?)").bind(now, now),
+    ]);
+    const list = await (await SELF.fetch(`${BASE}/admin/apps`, { headers: { Cookie: await adminCookie() } })).text();
+    expect(list).toContain(">Echo Radio</a>");
+    expect(list).toContain("Group: Field Team");
+    expect(list).toContain('<span class="badge">Access</span>');
+    expect(list).not.toContain("Unmapped App");
+
+    const client = await apiCall("/api/v1/clients", { token: apiKey, body: { name: "Cloudflare Access", redirect_uris: ["https://tme.cloudflareaccess.com/cdn-cgi/access/callback"], access_mode: "everyone" } });
+    expect(client.status).toBeLessThan(300);
+    const pad = await (await SELF.fetch(`${BASE}/account/applications`, { headers: { Cookie: await sessionFor(uid) } })).text();
+    expect(pad).toContain('<a href="https://tme.cloudflareaccess.com/" target="_blank"');
+    expect(pad).not.toContain("redirect_uri=https%3A%2F%2Ftme.cloudflareaccess.com");
+    expect(pad).toContain('<a href="https://echo.corp.test" target="_blank"');
+    expect(pad).toContain("No web address to open");
+    void domain;
+  });
+});

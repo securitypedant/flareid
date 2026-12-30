@@ -1,3 +1,4 @@
+import { PASSWORD_CHANGED_NOW, PASSWORD_CHANGE_PATH, passwordChangeDue, passwordChangeHolds } from "../lib/password-state.js";
 import { resolveCredentialRisk } from "../lib/risk.js";
 import { errorPage, safeBackHref } from "../lib/html.js";
 import { grants } from "../lib/permissions.js";
@@ -40,12 +41,13 @@ import { buildOtpAuthUri, claimTotpCounter, generateBase32Secret, matchTotpCount
 import { deletePendingEnrollment, getPendingEnrollment, storePendingEnrollment } from "../lib/mfa-enrollment.js";
 import { getUserById, getUserGroupIds, getUserGroupNames } from "../lib/db.js";
 import { attributeInput, getSchemaAttributes, parseCustomAttributes, ruleAttributeNames, splitUserAttributes, userAttributeValue, type SchemaAttributeRow } from "../lib/schemas.js";
-import { getMasteredFields, masteringKeyFor } from "../lib/scim-mapping.js";
+import { masteringKeyFor } from "../lib/scim-mapping.js";
+import { masteredFieldsFor } from "../lib/scim-sources.js";
 import { isScimConfigured, pushUser } from "../lib/scim-client.js";
 import type { OAuthClientRow, SamlServiceProviderRow, UserRow } from "../lib/types.js";
 import { accessAppHref, type CfAccessAppRow } from "../lib/cfone.js";
 import { verifyPassword, hashPassword } from "../lib/password.js";
-import { getPasswordPolicy } from "../lib/settings.js";
+import { getPasswordPolicy, passwordPolicySummary } from "../lib/settings.js";
 import { newPasswordError } from "../lib/breached-passwords.js";
 import { logAudit } from "../lib/audit.js";
 import { getRateLimitPolicy, rateKeyOverLimit, recordRateAttempt } from "../lib/rate-limit.js";
@@ -188,7 +190,7 @@ function relativeTime(iso: string): string {
 /** The attributes this user may edit: their schema's user-editable ones, minus anything a rule now matches on or provisioning masters. */
 async function editableAttributes(env: Env, user: UserRow, attrs?: SchemaAttributeRow[]): Promise<SchemaAttributeRow[]> {
   if (!user.schema_id) return [];
-  const [a, ruleFields, mastered] = await Promise.all([attrs ? Promise.resolve(attrs) : getSchemaAttributes(env, user.schema_id), ruleAttributeNames(env), getMasteredFields(env)]);
+  const [a, ruleFields, mastered] = await Promise.all([attrs ? Promise.resolve(attrs) : getSchemaAttributes(env, user.schema_id), ruleAttributeNames(env), masteredFieldsFor(env, user)]);
   const masteredSet = new Set(mastered);
   return a.filter((attr) => attr.user_editable === 1 && attr.type !== "reference" && attr.name !== "manager" && !ruleFields.has(attr.name) && !masteredSet.has(masteringKeyFor(attr)));
 }
@@ -196,7 +198,7 @@ async function editableAttributes(env: Env, user: UserRow, attrs?: SchemaAttribu
 account.get("/account", async (c) => {
   const user = c.get("user");
   const schemaAttrs = user.schema_id ? await getSchemaAttributes(c.env, user.schema_id) : [];
-  const [editable, mastered, photoV, myEmails, myPhones] = await Promise.all([editableAttributes(c.env, user, schemaAttrs), getMasteredFields(c.env), getUserPhotoVersion(c.env, user.id), listUserEmails(c.env, user.id), listUserPhones(c.env, user.id)]);
+  const [editable, mastered, photoV, myEmails, myPhones] = await Promise.all([editableAttributes(c.env, user, schemaAttrs), masteredFieldsFor(c.env, user), getUserPhotoVersion(c.env, user.id), listUserEmails(c.env, user.id), listUserPhones(c.env, user.id)]);
   const photoMastered = mastered.includes("photo");
 
   return c.html(
@@ -284,7 +286,7 @@ account.get("/account", async (c) => {
               (a) => `<tr>
                 <td>${escapeHtml(a.value)}</td>
                 <td>${a.kind === "email" ? "Email" : "Phone"}</td>
-                <td>${a.primary ? '<span class="badge">primary</span> ' : ""}${a.verified ? '<span class="badge badge-active">verified</span>' : '<span class="badge badge-disabled">unverified</span>'}</td>
+                <td>${a.verified ? '<span class="badge badge-active">verified</span>' : '<span class="badge badge-disabled">unverified</span>'}${a.primary ? ' <span class="badge">primary</span>' : ""}</td>
                 <td><div class="alias-actions">${
                   a.verified
                     ? ""
@@ -339,8 +341,14 @@ account.get("/account/applications", async (c) => {
       .filter((cl) => appAccessAllowed(cl, myGroupIds, user.id))
       .map((cl) => {
         const firstRedirect = (JSON.parse(cl.redirect_uris || "[]") as string[])[0];
+        // Cloudflare Access's own client is a login method, not an app: a bare
+        // authorization request lands on its callback with no Access login in
+        // progress ("Invalid login session"). Its card opens the team's App
+        // Launcher instead, which starts a proper sign-in.
+        const accessTeam = firstRedirect ? /^https:\/\/([a-z0-9-]+\.cloudflareaccess\.com)\/cdn-cgi\/access\/callback$/i.exec(firstRedirect)?.[1] : undefined;
         const href =
           cl.initiate_login_uri ||
+          (accessTeam ? `https://${accessTeam}/` : "") ||
           (firstRedirect ? `/authorize?${new URLSearchParams({ client_id: cl.client_id, redirect_uri: firstRedirect, response_type: "code", scope: "openid" }).toString()}` : "");
         return { key: `oidc:${cl.id}`, name: cl.name, logo: cl.logo_uri, href, kind: "OIDC" };
       }),
@@ -383,7 +391,9 @@ account.get("/account/applications", async (c) => {
           </select>
         </form>`
       : "";
-    return `<li class="app-tile">${a.href && !organise ? `<a href="${escapeHtml(a.href)}" target="_blank" rel="noopener">${inner}</a>` : `<div>${inner}${picker}</div>`}</li>`;
+    // An app with no web address (reached another way - SSH, a client app) has nothing to open: say so rather than look broken.
+    const noLink = !a.href && !organise ? `<div class="muted" style="font-size:0.72rem; margin-top:6px;">No web address to open</div>` : "";
+    return `<li class="app-tile">${a.href && !organise ? `<a href="${escapeHtml(a.href)}" target="_blank" rel="noopener">${inner}</a>` : `<div${noLink ? ' title="This application has no web address, so there is nothing to open from here."' : ""}>${inner}${noLink}${picker}</div>`}</li>`;
   };
   const grid = (apps: typeof launchpad) => `<ul class="app-grid">${apps.map(card).join("")}</ul>`;
   const unsorted = launchpad.filter((a) => sectionOf(a.key) === null);
@@ -1007,14 +1017,16 @@ function backupCodesCard(remaining: number, needsPassword: boolean, canGenerate:
   const body =
     remaining > 0
       ? `<p class="muted" style="margin-top:8px;">${remaining} code(s) remaining - each can be used once to sign in.</p>
-         <form method="POST" action="/account/mfa/backup-codes/generate" style="margin-bottom:14px;" ${confirmAttrs("Your existing backup codes stop working immediately, and you will be shown a new set once.", { title: "Generate new backup codes?", action: "Generate" })}>
-           ${passwordField("bc_gen_password")}
-           <button class="secondary" type="submit">Generate a new set</button>
-         </form>
-         <form method="POST" action="/account/backup-codes/remove" ${confirmAttrs("Your backup codes stop working immediately.", { title: "Remove backup codes?", action: "Remove codes", danger: true })}>
-           ${passwordField("bc_rm_password")}
-           <button class="danger" type="submit">Remove backup codes</button>
-         </form>`
+         <div style="display:flex; flex-wrap:wrap; gap:12px; align-items:flex-end;">
+           <form method="POST" action="/account/mfa/backup-codes/generate" style="margin:0;" ${confirmAttrs("Your existing backup codes stop working immediately, and you will be shown a new set once.", { title: "Generate new backup codes?", action: "Generate" })}>
+             ${passwordField("bc_gen_password")}
+             <button class="secondary" type="submit">Generate a new set</button>
+           </form>
+           <form method="POST" action="/account/backup-codes/remove" style="margin:0;" ${confirmAttrs("Your backup codes stop working immediately.", { title: "Remove backup codes?", action: "Remove codes", danger: true })}>
+             ${passwordField("bc_rm_password")}
+             <button class="danger" type="submit">Remove backup codes</button>
+           </form>
+         </div>`
       : canGenerate
         ? `<p class="muted" style="margin-top:8px;">Ten single-use codes to print or keep somewhere safe; each one signs you in once, for when you cannot use another method.</p>
          <form method="POST" action="/account/mfa/backup-codes/generate">
@@ -1201,7 +1213,7 @@ account.get("/account/photo/:uid", async (c) => {
 
 account.post("/account/photo", async (c) => {
   const user = c.get("user");
-  if ((await getMasteredFields(c.env)).includes("photo")) return c.html(errorRedirectPage(c, "Your photo comes from your HR system - it can't be changed here."));
+  if ((await masteredFieldsFor(c.env, c.get("user"))).includes("photo")) return c.html(errorRedirectPage(c, "Your photo comes from your HR system - it can't be changed here."));
   const body = await c.req.parseBody();
   const file = body.photo;
   if (!(file instanceof File) || file.size === 0) return c.html(errorRedirectPage(c, "Choose an image file to upload."));
@@ -1216,7 +1228,7 @@ account.post("/account/photo", async (c) => {
 
 account.post("/account/photo/remove", async (c) => {
   const user = c.get("user");
-  if ((await getMasteredFields(c.env)).includes("photo")) return c.html(errorRedirectPage(c, "Your photo comes from your HR system - it can't be changed here."));
+  if ((await masteredFieldsFor(c.env, c.get("user"))).includes("photo")) return c.html(errorRedirectPage(c, "Your photo comes from your HR system - it can't be changed here."));
   await deleteUserPhoto(c.env, user.id);
   return c.redirect("/account?saved=photo", 302);
 });
@@ -1493,7 +1505,7 @@ account.post("/account/password", async (c) => {
 
   const { hash, salt, iterations } = await hashPassword(newPassword, c.env);
   await c.env.DB.prepare(
-    "UPDATE users SET password_hash = ?, password_salt = ?, password_iterations = ?, updated_at = ? WHERE id = ?"
+    "UPDATE users SET password_hash = ?, password_salt = ?, password_iterations = ?, updated_at = ?, must_change_password = 0, password_changed_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ?"
   )
     .bind(hash, salt, iterations, new Date().toISOString(), user.id)
     .run();
@@ -1529,6 +1541,89 @@ account.post("/account/password", async (c) => {
   const res = c.redirect("/account/security?saved=password", 302);
   for (const sc of rotated.setCookies) res.headers.append("Set-Cookie", sc);
   return res;
+});
+
+// ---------- A password change that is owed before anything else ----------
+// "Must change password at next sign-in" or a password past the policy's
+// maximum age (lib/password-state.ts). requireSession parks the session here.
+
+const PASSWORD_REQUIRED_ERRORS: Record<string, string> = {
+  current: "Current password is incorrect.",
+  mismatch: "New password and confirmation do not match.",
+  same: "Choose a password different from your current one.",
+  "too-many": "Too many attempts. Please wait a few minutes before trying again.",
+};
+
+account.get(PASSWORD_CHANGE_PATH, async (c) => {
+  const user = c.get("user");
+  const resume = c.req.query("resume") ?? "";
+  const due = await passwordChangeDue(c.env, user);
+  if (!due) return c.redirect("/account", 302);
+  const policy = await getPasswordPolicy(c.env);
+  const error = c.req.query("message") || PASSWORD_REQUIRED_ERRORS[c.req.query("error") ?? ""];
+  return c.html(
+    layout(
+      c,
+      "Change your password",
+      cardSection(`
+        <div style="max-width:420px; margin:0 auto;">
+          <h2>Change your password</h2>
+          <p class="sub">${due === "expired" ? `Your password is more than ${policy.maxAgeDays} days old.` : "Your administrator requires a new password."} Choose a new one to continue.</p>
+          ${error ? `<p class="error">${escapeHtml(error)}</p>` : ""}
+          <form method="POST" action="${PASSWORD_CHANGE_PATH}">
+            <input type="hidden" name="resume" value="${escapeHtml(resume)}" />
+            <label for="pr_current">Current password</label>
+            <input type="password" id="pr_current" name="current_password" autocomplete="current-password" required autofocus />
+            <label for="pr_new">New password</label>
+            <input type="password" id="pr_new" name="new_password" autocomplete="new-password" required minlength="${policy.minLength}" />
+            <p class="muted" style="margin-top:-8px;">${escapeHtml(passwordPolicySummary(policy))}</p>
+            <label for="pr_confirm">Confirm new password</label>
+            <input type="password" id="pr_confirm" name="confirm_password" autocomplete="new-password" required />
+            <div class="form-actions end"><button class="primary" type="submit">Change password</button></div>
+          </form>
+          <form method="POST" action="/logout" style="text-align:center; margin-top:10px;"><button class="link-button" type="submit">Cancel and sign out</button></form>
+        </div>
+      `)
+    )
+  );
+});
+
+account.post(PASSWORD_CHANGE_PATH, async (c) => {
+  const user = c.get("user");
+  const sessionId = c.get("sessionId");
+  const body = await c.req.parseBody();
+  const resume = String(body.resume ?? "");
+  const back = (query: string) => c.redirect(`${PASSWORD_CHANGE_PATH}?${query}&resume=${encodeURIComponent(resume)}`, 302);
+  if (!(await passwordChangeDue(c.env, user))) return c.redirect("/account", 302);
+  if (await stepUpBudgetExceeded(c)) return back("error=too-many");
+  const current = String(body.current_password ?? "").slice(0, 1024);
+  const next = String(body.new_password ?? "");
+  if (!(await verifyPassword(current, user))) {
+    await chargeStepUp(c);
+    await logAudit(c.env, user, "user.step_up_failed", user.upn, { action: "password_change_required" }, c.req.raw);
+    return back("error=current");
+  }
+  if (next !== String(body.confirm_password ?? "")) return back("error=mismatch");
+  if (next === current) return back("error=same");
+  const policyError = await newPasswordError(c.env, next, await getPasswordPolicy(c.env));
+  if (policyError) return back(`message=${encodeURIComponent(policyError)}`);
+
+  const { hash, salt, iterations } = await hashPassword(next, c.env);
+  await c.env.DB.prepare(`UPDATE users SET password_hash = ?, password_salt = ?, password_iterations = ?, updated_at = ?, must_change_password = 0, ${PASSWORD_CHANGED_NOW} WHERE id = ?`)
+    .bind(hash, salt, iterations, new Date().toISOString(), user.id)
+    .run();
+  await resolveCredentialRisk(c.env, user.id, "password changed by the person");
+  // The old password is void everywhere else: other sessions and issued tokens
+  // end. This session - which just proved the old password - carries on, and
+  // enrolled factors stay: this is a scheduled change, not a compromise response.
+  await revokeAllSessionsForUser(c.env, user.id, sessionId);
+  await revokeTokensForUser(c.env, user.id);
+  await logAudit(c.env, user, "user.password_changed_self", user.upn, { required: true }, c.req.raw);
+  c.executionCtx.waitUntil(emitAndDrain(c.env, SSF_EVENTS["caep.credential-change"], { format: "email", email: user.upn }).catch(() => undefined));
+
+  const amr = JSON.parse((await c.env.DB.prepare("SELECT amr FROM sessions WHERE id = ?").bind(sessionId).first<{ amr: string }>())?.amr ?? '["pwd"]') as string[];
+  const dest = resume ? await resumeLoginFlow(c.env, c.req.raw, resume, user.id, sessionId, amr) : { to: "/account/security?saved=password" };
+  return respondAuthorize(c, dest.to, dest.responseMode);
 });
 
 function errorRedirectPage(c: Context<{ Bindings: Env }>, message: string) {
@@ -1766,6 +1861,8 @@ async function resumeLoginFlow(env: Env, request: Request, resumeFlowId: string,
   // do for an administrator): otherwise the flow stays parked at enrolment.
   const user = await getUserById(env, userId);
   if (!user || (await secondFactorGate(env, user, amr)) !== "ok") return { to: `/account/mfa/setup?resume=${encodeURIComponent(resumeFlowId)}` };
+  // Enrolment done, but the password still has to be changed: on to that page.
+  if (await passwordChangeHolds(env, user, amr)) return { to: `${PASSWORD_CHANGE_PATH}?resume=${encodeURIComponent(resumeFlowId)}` };
 
   if (flow.kind === "direct") {
     await deleteLoginFlow(env, resumeFlowId);

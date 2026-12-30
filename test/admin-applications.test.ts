@@ -153,14 +153,16 @@ describe("per-app SCIM provisioning", () => {
     const { spDbId } = await seedApps(apiKey);
     const cookie = await adminCookie();
 
-    // The create form pre-links the app.
-    const form = await (await get(`/admin/integrations/scim/new?app_type=saml&app_id=${spDbId}`, cookie)).text();
+    // Provisioning is set up on the app's own tab: the old link lands there.
+    const old = await get(`/admin/integrations/scim/new?app_type=saml&app_id=${spDbId}`, cookie);
+    expect(old.headers.get("Location")).toBe(`/admin/saml/${spDbId}?tab=provisioning`);
+    const form = await (await get(`/admin/saml/${spDbId}?tab=provisioning`, cookie)).text();
     expect(form).toContain('name="app_type" value="saml"');
     expect(form).toContain(`name="app_id" value="${spDbId}"`);
-    expect(form).toContain("Team Slack");
+    expect(form).toContain("Turn on provisioning");
 
     const res = await post("/admin/scim/targets", cookie, {
-      name: "Slack provisioning",
+      name: "Team Slack",
       endpoint: "https://scim.test",
       secret: "a-scim-bearer-token",
       enabled: "1",
@@ -169,15 +171,31 @@ describe("per-app SCIM provisioning", () => {
       app_id: String(spDbId),
     });
     expect(res.status).toBe(302);
-    const target = await env.DB.prepare("SELECT * FROM scim_targets WHERE name = 'Slack provisioning'").first<{ app_type: string | null; app_id: number | null }>();
+    const target = await env.DB.prepare("SELECT * FROM scim_targets WHERE name = 'Team Slack'").first<{ id: number; app_type: string | null; app_id: number | null }>();
     expect(target!.app_type).toBe("saml");
     expect(target!.app_id).toBe(spDbId);
+    // The target's own address forwards to the app, keeping the banner.
+    expect(res.headers.get("Location")).toBe(`/admin/integrations/scim/${target!.id}?saved=1`);
+    expect((await get(`/admin/integrations/scim/${target!.id}?saved=1`, cookie)).headers.get("Location")).toBe(`/admin/saml/${spDbId}?tab=provisioning&saved=1`);
 
-    // The SP's page lists the linked target in its Provisioning card.
+    // The app's Provisioning tab now holds the whole set-up, edited in place.
     const spPage = await (await get(`/admin/saml/${spDbId}?tab=provisioning`, cookie)).text();
-    expect(spPage).toContain("Provisioning");
-    expect(spPage).toContain("Slack provisioning");
-    expect(spPage).toContain(`app_type=saml&app_id=${spDbId}`);
+    expect(spPage).toContain(`action="/admin/scim/targets/${target!.id}"`);
+    expect(spPage).toContain("Sync tuning");
+    expect(spPage).toContain("Test connection");
+    expect(spPage).toContain("Remove provisioning");
+    expect(spPage).not.toContain("a-scim-bearer-token");
+    expect(spPage).not.toContain("Turn on provisioning");
+
+    // One per app: a second is refused.
+    const second = await post("/admin/scim/targets", cookie, { name: "Again", endpoint: "https://scim.test", secret: "x", app_type: "saml", app_id: String(spDbId) });
+    expect(second.headers.get("Location")).toContain("already%20has%20provisioning");
+    expect(await env.DB.prepare("SELECT COUNT(*) AS n FROM scim_targets").first<{ n: number }>()).toEqual({ n: 1 });
+
+    // The Applications list shows the app pushes over SCIM.
+    const apps = await (await get("/admin/apps", cookie)).text();
+    expect(apps).toContain("<th>Provisioning</th>");
+    expect(apps).toMatch(/Team Slack<\/a>[\s\S]*?<td>SCIM<\/td>/);
 
     // An unknown app linkage is refused, not stored.
     const bad = await post("/admin/scim/targets", cookie, { name: "Nowhere", endpoint: "https://scim.test", secret: "x", app_type: "saml", app_id: "9999" });
@@ -189,5 +207,10 @@ describe("per-app SCIM provisioning", () => {
     const solo = await post("/admin/scim/targets", cookie, { name: "Whole directory", endpoint: "https://scim.test", secret: "x", enabled: "1", mode: "all" });
     expect(solo.status).toBe(302);
     expect((await env.DB.prepare("SELECT app_type FROM scim_targets WHERE name = 'Whole directory'").first<{ app_type: string | null }>())!.app_type).toBeNull();
+
+    // Removing an app's provisioning returns to its tab, which offers set-up again.
+    const removed = await post(`/admin/scim/targets/${target!.id}/delete`, cookie, {});
+    expect(removed.headers.get("Location")).toBe(`/admin/saml/${spDbId}?tab=provisioning&saved=1`);
+    expect(await (await get(`/admin/saml/${spDbId}?tab=provisioning`, cookie)).text()).toContain("Turn on provisioning");
   });
 });

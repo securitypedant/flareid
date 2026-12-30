@@ -91,7 +91,8 @@ describe("second factors", () => {
     const { cookie, id } = await seed();
     const keyPage = (await page(`/admin/users/${await id("key")}`, cookie)).html;
     expect(keyPage).toMatch(/Multi-factor authentication <span class="badge badge-active">Enrolled/);
-    expect(keyPage).toContain("Passkeys: enrolled");
+    expect(keyPage).toContain("<strong>Passkey</strong>");
+    expect(keyPage).toMatch(/action="\/admin\/users\/\d+\/passkeys\/[^"]+\/remove"/);
     const nonePage = (await page(`/admin/users/${await id("none")}`, cookie)).html;
     expect(nonePage).toMatch(/Multi-factor authentication <span class="badge badge-disabled">Not enrolled/);
 
@@ -110,7 +111,8 @@ describe("second factors", () => {
     await env.DB.prepare("UPDATE users SET security_questions_enabled = 1, mfa_enabled = 0 WHERE id = ?").bind(adminId).run();
     await env.DB.prepare("DELETE FROM webauthn_credentials WHERE user_id = ?").bind(adminId).run();
     const html = (await page(`/admin/users/${adminId}`, cookie)).html;
-    expect(html).toContain("Security questions: enrolled (does not count for an administrator)");
+    expect(html).toContain(`action="/admin/users/${adminId}/factors/security_questions/reset"`);
+    expect(html).toContain("Does not count for an administrator");
     expect(html).toMatch(/Multi-factor authentication <span class="badge badge-disabled">Not enrolled/);
   });
 });

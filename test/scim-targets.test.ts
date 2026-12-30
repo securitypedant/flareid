@@ -165,10 +165,16 @@ describe("multi-target SCIM", () => {
     expect(created.status).toBe(302);
     const targetId = Number(created.headers.get("Location")!.match(/scim\/(\d+)/)![1]);
 
-    const list = await (await SELF.fetch(`${BASE}/admin/integrations/scim`, { headers: { Cookie: cookie } })).text();
-    expect(list).toContain("Access");
-    expect(list).toContain("a.scim.test");
+    // A target with no app is a SCIM app in the Applications list; the SCIM page is inbound only.
+    const list = await (await SELF.fetch(`${BASE}/admin/apps`, { headers: { Cookie: cookie } })).text();
+    expect(list).toContain(`<a href="/admin/integrations/scim/${targetId}">Access</a>`);
+    expect(list).toContain('<span class="badge">SCIM</span>');
+    expect(list).toContain("Pushes all groups");
     expect(list).not.toContain("tok-abc");
+    expect(await (await SELF.fetch(`${BASE}/admin/apps?protocol=scim`, { headers: { Cookie: cookie } })).text()).toContain(">Access</a>");
+    const scimPage = await (await SELF.fetch(`${BASE}/admin/integrations/scim`, { headers: { Cookie: cookie } })).text();
+    expect(scimPage).not.toContain('data-tab="client"');
+    expect(scimPage).not.toContain("a.scim.test");
 
     const detail = await (await SELF.fetch(`${BASE}/admin/integrations/scim/${targetId}`, { headers: { Cookie: cookie } })).text();
     expect(detail).toContain("Sync tuning");

@@ -115,6 +115,11 @@ recovery.post("/forgot-password", async (c) => {
       // is the delivery job, not authentication.
       const user = identifier ? (await resolveLoginIdentifier(c.env, identifier, { deliveryOnly: true })).user : null;
       if (!user || user.status !== "active") return;
+      // "User cannot reset password": the same uniform page, and no mail.
+      if (user.password_reset_blocked) {
+        await logAudit(c.env, null, "user.password_reset_blocked", user.upn, { ip }, c.req.raw);
+        return;
+      }
       if (await recordRateAttempt(c.env, `recovery:user:${user.id}`, RESETS_PER_ACCOUNT_PER_HOUR, 60)) {
         await logAudit(c.env, null, "user.password_reset_rate_limited", user.upn, { ip }, c.req.raw);
         return;
@@ -207,7 +212,7 @@ async function acceptPassword(c: Context<{ Bindings: Env }>, purpose: AccountTok
   const { hash, salt, iterations } = await hashPassword(password, c.env);
   const now = new Date().toISOString();
   await c.env.DB.prepare(
-    `UPDATE users SET password_hash = ?, password_salt = ?, password_iterations = ?, updated_at = ?${purpose === "invite" ? ", status = 'active'" : ""} WHERE id = ?`
+    `UPDATE users SET password_hash = ?, password_salt = ?, password_iterations = ?, updated_at = ?, must_change_password = 0, password_changed_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')${purpose === "invite" ? ", status = 'active'" : ""} WHERE id = ?`
   )
     .bind(hash, salt, iterations, now, user.id)
     .run();

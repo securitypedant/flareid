@@ -1,3 +1,4 @@
+import { trackRow, withChanges } from "../lib/audit-diff.js";
 import { z } from "@hono/zod-openapi";
 import { ID_TOKEN_ALGS, isIdTokenAlg, validFrontchannelUri } from "../services/clients.js";
 import { api, apiErrorHandler, AnyObject, badRequest, defineRoute, notFound, readJson } from "../api/openapi.js";
@@ -1400,6 +1401,7 @@ defineRoute({
   ];
 
   if (existing) {
+    const changed = await trackRow(c.env, "saml_service_providers", existing.id);
     await c.env.DB.prepare(
       `UPDATE saml_service_providers SET entity_id = ?, name = ?, acs_urls = ?, default_acs_url = ?, nameid_format = ?, attribute_map = ?, sign_response = ?, sign_assertion = ?, want_authn_requests_signed = ?, signing_certs = ?, slo_url = ?, encryption_cert = ?, encrypt_assertions = ?, encryption_policy = ?, attribute_definitions = ?, updated_at = ? WHERE id = ?`
     )
@@ -1407,7 +1409,7 @@ defineRoute({
       .run();
     if (body.subject_id !== undefined) await c.env.DB.prepare("UPDATE saml_service_providers SET subject_id = ? WHERE entity_id = ?").bind(["subject-id", "pairwise-id"].includes(String(body.subject_id)) ? String(body.subject_id) : "", entityId).run();
     await writeAccess(existing.id);
-  await logAudit(c.env, auditActor(c.get("apiActor")), "saml_sp.updated", name, { entity_id: entityId }, c.req.raw);
+  await logAudit(c.env, auditActor(c.get("apiActor")), "saml_sp.updated", name, withChanges({ entity_id: entityId }, await changed()), c.req.raw);
     return c.json({ ok: true, created: false, id: existing.id, entity_id: entityId, assigned_groups: parseAssignedGroupIds(assigned === undefined ? existing.assigned_groups : assigned) });
   }
 

@@ -89,7 +89,10 @@ export async function setupAccessLogin(env: Env, config: CfOneConfig, issuer: st
       claims: ["groups", "email"],
       pkce_enabled: true,
     },
-    scim_config: { enabled: true, user_deprovision: true, group_member_deprovision: true, seat_deprovision: false, identity_update_behavior: "automatic" },
+    // Cloudflare refuses group_member_deprovision together with automatic
+    // identity updates: a group change already updates the identity in place,
+    // so there is no session to revoke.
+    scim_config: { enabled: true, user_deprovision: true, group_member_deprovision: false, seat_deprovision: false, identity_update_behavior: "automatic" },
   });
   const idps = `/accounts/${config.accountId}/access/identity_providers`;
   const knownIdp = (await getSetting(env, "cfone.login_idp_id")) ?? "";
@@ -121,5 +124,16 @@ export async function setupAccessLogin(env: Env, config: CfOneConfig, issuer: st
     else await createScimTarget(env, { name: SCIM_TARGET_NAME, endpoint, secret: scimSecret, scope: { mode: "all", groupIds: [] }, paceMs: 200, membersPerRequest: 50, syncBatchSize: 50, enabled: true });
     scim = "configured";
   }
+  // The target is the Cloudflare Access app's provisioning: linked to the
+  // client, it is edited on that app's Provisioning tab rather than standing
+  // in the Applications list as a second "Cloudflare Access".
+  await env.DB.prepare(
+    `UPDATE scim_targets SET app_type = 'oidc', app_id = (SELECT id FROM oauth_clients WHERE client_id = ?1)
+     WHERE name = ?2 AND app_type IS NULL
+       AND EXISTS (SELECT 1 FROM oauth_clients WHERE client_id = ?1)
+       AND NOT EXISTS (SELECT 1 FROM scim_targets t JOIN oauth_clients c ON c.id = t.app_id WHERE t.app_type = 'oidc' AND c.client_id = ?1)`
+  )
+    .bind(clientId, SCIM_TARGET_NAME)
+    .run();
   return { client_id: clientId, idp_id: idp.id, created, scim };
 }

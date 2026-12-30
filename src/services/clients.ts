@@ -1,3 +1,4 @@
+import { trackRow, withChanges } from "../lib/audit-diff.js";
 import type { Env } from "../env.js";
 import { assertPolicyExists } from "../lib/auth-policy.js";
 import { randomToken, sha256Hex } from "../lib/tokens.js";
@@ -59,6 +60,7 @@ export interface ClientSettings {
 
 /** Saves a client's editable settings; its id, type and secret stay as they are. */
 export async function updateClient(ctx: ServiceCtx, id: number, s: ClientSettings): Promise<void> {
+  const changed = await trackRow(ctx.env, "oauth_clients", id);
   await ctx.env.DB.prepare("UPDATE oauth_clients SET name = ?, redirect_uris = ?, trusted = ?, allowed_claims = ?, post_logout_redirect_uris = ? WHERE id = ?")
     .bind(s.name, JSON.stringify(s.redirectUris), s.trusted, s.allowedClaims, s.postLogoutRedirectUris, id)
     .run();
@@ -76,7 +78,7 @@ export async function updateClient(ctx: ServiceCtx, id: number, s: ClientSetting
     await assertPolicyExists(ctx.env, s.policyId);
     await ctx.env.DB.prepare("UPDATE oauth_clients SET policy_id = ? WHERE id = ?").bind(s.policyId, id).run();
   }
-  await audit(ctx, "oidc_client.updated", s.name);
+  await audit(ctx, "oidc_client.updated", s.name, withChanges(undefined, await changed()));
 }
 
 /** A new secret, returned once; only its hash is kept. */

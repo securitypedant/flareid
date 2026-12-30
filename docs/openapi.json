@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "FlareID provisioning API",
-    "version": "4.27.6",
+    "version": "4.27.7",
     "description": "Everything the admin console does, without a browser. JSON in, JSON out; every mutation is audited against the token that made it. Each operation's `x-permission` names the permission it needs (see Permissions in docs/api.md): `<area>:read` or `<area>:write`, where write implies read, and `*` (an `admin` key) grants everything. The original scopes (`directory:read`, `directory:write`, `clients:write`, `settings:write`, `admin`) are shorthand for sets of permissions and keep working.",
     "license": {
       "name": "Apache-2.0",
@@ -235,6 +235,47 @@
             "type": "boolean",
             "description": "Security questions are set as a second factor."
           },
+          "must_change_password": {
+            "type": "boolean",
+            "description": "They choose a new password at the next sign-in."
+          },
+          "password_reset_blocked": {
+            "type": "boolean",
+            "description": "The self-service forgot-password link sends them nothing."
+          },
+          "password_never_expires": {
+            "type": "boolean",
+            "description": "Exempt from the password policy's maxAgeDays."
+          },
+          "mfa_required": {
+            "type": "boolean",
+            "description": "A second factor is required whatever their authentication policy says."
+          },
+          "password_changed_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "When the password was last set."
+          },
+          "active_until": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "When the account goes inactive on its own; null = no end time."
+          },
+          "source": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The inbound SCIM source that provisioned the account; null for a local account."
+          },
+          "source_detached": {
+            "type": "boolean",
+            "description": "Detached from its source: local, and the source's writes to it are refused."
+          },
           "second_factors": {
             "type": "array",
             "items": {
@@ -327,6 +368,14 @@
           "email_otp_enabled",
           "sms_otp_enabled",
           "security_questions_enabled",
+          "must_change_password",
+          "password_reset_blocked",
+          "password_never_expires",
+          "mfa_required",
+          "password_changed_at",
+          "active_until",
+          "source",
+          "source_detached",
           "second_factors",
           "job_title",
           "department",
@@ -1659,6 +1708,10 @@
           },
           "requireSymbol": {
             "type": "boolean"
+          },
+          "maxAgeDays": {
+            "type": "integer",
+            "description": "Days before a password must be changed at sign-in; 0 or omitted = never."
           }
         }
       },
@@ -2998,6 +3051,37 @@
                   "family_name": {
                     "type": "string"
                   },
+                  "display_name": {
+                    "type": "string",
+                    "description": "The shown name. Omitted, it follows the first and last name (unless already customised); an empty string resets it to them."
+                  },
+                  "must_change_password": {
+                    "type": "boolean",
+                    "description": "They choose a new password at the next sign-in; clears itself once they do."
+                  },
+                  "password_reset_blocked": {
+                    "type": "boolean",
+                    "description": "The self-service forgot-password link sends them nothing."
+                  },
+                  "password_never_expires": {
+                    "type": "boolean",
+                    "description": "Exempt from the password policy's maxAgeDays."
+                  },
+                  "mfa_required": {
+                    "type": "boolean",
+                    "description": "A second factor is required at sign-in whatever their authentication policy says."
+                  },
+                  "active_until": {
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "description": "When the account goes inactive on its own (ISO 8601, in the future); null removes the end time. Setting it activates the account."
+                  },
+                  "source_detached": {
+                    "type": "boolean",
+                    "description": "Detach the account from its inbound SCIM source (it becomes local, and the source's writes to it are refused) or attach it again."
+                  },
                   "email": {
                     "type": [
                       "string",
@@ -3385,6 +3469,37 @@
                   },
                   "family_name": {
                     "type": "string"
+                  },
+                  "display_name": {
+                    "type": "string",
+                    "description": "The shown name. Omitted, it follows the first and last name (unless already customised); an empty string resets it to them."
+                  },
+                  "must_change_password": {
+                    "type": "boolean",
+                    "description": "They choose a new password at the next sign-in; clears itself once they do."
+                  },
+                  "password_reset_blocked": {
+                    "type": "boolean",
+                    "description": "The self-service forgot-password link sends them nothing."
+                  },
+                  "password_never_expires": {
+                    "type": "boolean",
+                    "description": "Exempt from the password policy's maxAgeDays."
+                  },
+                  "mfa_required": {
+                    "type": "boolean",
+                    "description": "A second factor is required at sign-in whatever their authentication policy says."
+                  },
+                  "active_until": {
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "description": "When the account goes inactive on its own (ISO 8601, in the future); null removes the end time. Setting it activates the account."
+                  },
+                  "source_detached": {
+                    "type": "boolean",
+                    "description": "Detach the account from its inbound SCIM source (it becomes local, and the source's writes to it are refused) or attach it again."
                   },
                   "email": {
                     "type": [
@@ -5684,6 +5799,10 @@
                   },
                   "rule": {
                     "$ref": "#/components/schemas/GroupRule"
+                  },
+                  "source_detached": {
+                    "type": "boolean",
+                    "description": "Detach the group from its inbound SCIM source (its name and members become editable, and the source's writes to it are refused) or attach it again."
                   },
                   "description": {
                     "type": "string"
@@ -9181,7 +9300,7 @@
           "API keys"
         ],
         "summary": "Rename an API key or change its permissions",
-        "description": "Takes effect on the key's next request. The token itself never changes - rotate by revoking and minting a new one. Revoked keys are read-only.",
+        "description": "Takes effect on the key's next request. The token itself does not change - see the roll operation for that. Revoked keys are read-only.",
         "security": [
           {
             "bearer": []
@@ -9357,6 +9476,119 @@
           },
           "404": {
             "description": "No such object.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/api-keys/{id}/roll": {
+      "post": {
+        "tags": [
+          "API keys"
+        ],
+        "summary": "Roll an API key",
+        "description": "Gives the key a new value, returned once. Its id, name, permissions and expiry stay; the old value stops working immediately. The caller must hold every scope the key carries. A key can roll itself.",
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-permission": "api_keys:write",
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "description": "Numeric id.",
+              "example": "12"
+            },
+            "required": true,
+            "description": "Numeric id.",
+            "name": "id",
+            "in": "path"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "ok": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    },
+                    "id": {
+                      "type": "number"
+                    },
+                    "name": {
+                      "type": "string"
+                    },
+                    "token": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "ok",
+                    "id",
+                    "name",
+                    "token"
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request (`invalid_request`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing, unknown, revoked or expired token.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The token lacks the permission, or the action needs `*` (admin) because it touches an administrator.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such object.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflicts with existing state.",
             "content": {
               "application/json": {
                 "schema": {

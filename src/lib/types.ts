@@ -45,6 +45,28 @@ export interface UserRow {
   schema_id: number | null;
   /** JSON object of values for attributes defined by schema_id beyond the fixed columns. */
   custom_attributes: string;
+  /** 1 = they choose a new password at the next sign-in (lib/password-state.ts). */
+  must_change_password: number;
+  /** 1 = the self-service "forgot password" link is never sent to them. */
+  password_reset_blocked: number;
+  /** 1 = exempt from the password policy's maximum age. */
+  password_never_expires: number;
+  /** 1 = a second factor is required whatever their authentication policy says. */
+  mfa_required: number;
+  /** When the password was last set; NULL on rows older than the column. */
+  password_changed_at: string | null;
+  /** The inbound SCIM source that owns this account (scim_sources.id); NULL = local. */
+  source_feed_id: number | null;
+  /** JSON list of the fields that source has written - read-only here while it owns the account. */
+  source_fields: string;
+  /** 1 = an administrator detached it: local again, and the source's writes are refused. */
+  source_detached: number;
+  /** What the source last said about active (1/0); NULL when it never said. */
+  source_active: number | null;
+  /** 1 while an administrator's activation stands against the source's "inactive". */
+  status_override: number;
+  /** When the account goes inactive on its own; NULL = no end. */
+  active_until: string | null;
 }
 
 export interface AuditLogRow {
@@ -78,6 +100,12 @@ export interface GroupRow {
   system: string;
   /** Whether member emails sync to a Cloudflare One gateway list (cf_lists 'group:{id}'). */
   cf_list_sync: number;
+  /** 1 = shipped with the product (admin role groups, risk groups): cannot be deleted. */
+  builtin: number;
+  /** The inbound SCIM source that owns this group; NULL = local. */
+  source_feed_id: number | null;
+  /** 1 = an administrator detached it from its source. */
+  source_detached: number;
 }
 
 export interface OAuthClientRow {

@@ -1,3 +1,4 @@
+import { withLifetimeApplied } from "./account-lifetime.js";
 import type { Env } from "../env.js";
 import type { OAuthClientRow, UserRow } from "./types.js";
 import { dynamicGroupIdsForUser, dynamicGroupNamesForUser } from "./groups.js";
@@ -16,14 +17,14 @@ export function getUserByUpn(env: Env, upn: string): Promise<UserRow | null> {
  * name resolves to no user - indistinguishable from an unknown one.
  */
 export async function getUserByLoginIdentifier(env: Env, identifier: string): Promise<UserRow | null> {
-  return (await resolveLoginIdentifier(env, identifier)).user;
+  return withLifetimeApplied(env, (await resolveLoginIdentifier(env, identifier)).user);
 }
 
-export function getUserById(env: Env, id: number): Promise<UserRow | null> {
-  return env.DB.prepare("SELECT * FROM users WHERE id = ?")
-    .bind(id)
-    .first<UserRow>()
-    .then((row) => row ?? null);
+export async function getUserById(env: Env, id: number): Promise<UserRow | null> {
+  const row = (await env.DB.prepare("SELECT * FROM users WHERE id = ?").bind(id).first<UserRow>()) ?? null;
+  // An account whose active period has ended is inactive from that moment,
+  // whoever asks (lib/account-lifetime.ts).
+  return withLifetimeApplied(env, row);
 }
 
 export async function getUserGroupNames(env: Env, userId: number): Promise<string[]> {

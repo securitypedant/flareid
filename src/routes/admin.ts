@@ -3,13 +3,23 @@ import { clearRateKey, getClientIp, rateKeyOverLimit, recordRateAttempt } from "
 import { verifyPassword } from "../lib/password.js";
 import { claimTotpCounter, matchTotpCounter } from "../lib/totp.js";
 import { hasUnusedBackupCodes, verifyAndConsumeBackupCode } from "../lib/backup-codes.js";
-import { userHasPasskey } from "../lib/auth-policy.js";
+import { explainPolicyFor, mfaRequiredFor, policyForUser, userHasPasskey } from "../lib/auth-policy.js";
+import { signInHistory } from "../lib/signin-history.js";
+import { groupEvents, isScimServerAction, scimEvents, userEvents } from "../lib/user-events.js";
+import { createScimSource, deleteScimSource, getScimSource, isSourceOwned, listScimSources, masteredFieldsFor, setSourcePolicy, sourcePolicies, rotateScimSourceToken, SCIM_FEED_SCOPES, SCIM_USERS_GROUP } from "../lib/scim-sources.js";
+import { activeUntilFromChoice, LIFETIME_PRESETS } from "../lib/account-lifetime.js";
+import { getUserByLoginIdentifier } from "../lib/db.js";
+import { describeChange, trackRow, withChanges, type Changes } from "../lib/audit-diff.js";
+import { listPasskeys } from "../lib/passkeys.js";
+import { countRemainingBackupCodes } from "../lib/backup-codes.js";
+import { applyPhoneMask, joinPhone, PHONE_COUNTRIES, splitPhone } from "../lib/phone-countries.js";
+import { passwordChangeDue } from "../lib/password-state.js";
 import { isFreshlyAuthenticated, isSensitive, markSteppedUp, stashPendingAction, STEP_UP_WINDOW_MINUTES, takePendingAction } from "../lib/step-up.js";
 import { authenticationOptions, finishAuthentication } from "../lib/passkeys.js";
 import { PASSKEY_LOGIN_SCRIPT } from "../lib/passkey-scripts.js";
 import { accessFor, adminRoleGroupIds, adminRoleGroupNames, groupRoleWriteMap, groupRolesMap, listRoles, rolePermissions, SUPER_ROLE, visibleSections, type Access, type RoleRow } from "../lib/admin-roles.js";
 import { adminPolicies, adminsWithoutMfaPolicy } from "../lib/admin-mfa.js";
-import { AREAS, grants, isPermission, SELF_PERMISSIONS } from "../lib/permissions.js";
+import { AREAS, expand, grants, isPermission, LEGACY_SCOPES, SELF_PERMISSIONS } from "../lib/permissions.js";
 import { anySecondFactorSql, assertPolicyExists, enrolledFactors, FACTOR_SHORT_LABELS, FACTORS, factorEnrolmentCounts, hasBackupCodesSql, hasPasskeySql, isAdministrator, isFactorEnabled, listPolicies, type AuthPolicyRow, type FactorKey } from "../lib/auth-policy.js";
 import { getKbaSettings, KBA_MAX_QUESTION, KBA_MAX_REQUIRED, listSecurityQuestions } from "../lib/security-questions.js";
 import { readPerformance, readPerformanceSeries, readSpanStats, readEventCounts } from "../lib/metrics.js";
@@ -19,7 +29,7 @@ import { requireAdmin, requireSession, SUPER_ADMINS_GROUP } from "../lib/middlew
 import { adminHelp } from "../docs/help.js";
 import { attr, attrGrid, attrHtml, avatar, barChart, barLineChart, breadcrumbs, cancelLink, cardSection, codeBlock, confirmAttrs, copyButton, formButton, iconButton, iconLink, rowActions, errorCard, escapeHtml, formActions, helpLink, lineChart, multiSelect, nav, page, pageSizeSelect, paginationControls, rankedBars, remoteMultiSelect, safeBackHref, scriptTag, searchSelect, secretBlock, successBanner, ts, type Breadcrumb, type NotificationFeed } from "../lib/html.js";
 import { randomToken, sha256Hex } from "../lib/tokens.js";
-import type { GroupRow, OAuthClientRow, SamlServiceProviderRow, UserRow } from "../lib/types.js";
+import type { AuditLogRow, GroupRow, OAuthClientRow, SamlServiceProviderRow, UserRow } from "../lib/types.js";
 import { isValidDomain, addDomain, applyDomainToAllUsers, listDomains, setDefaultDomain } from "../lib/domains.js";
 import { listUserEmails, setUserEmails } from "../lib/user-emails.js";
 import { listUserPhones } from "../lib/user-phones.js";
@@ -114,8 +124,15 @@ import {
   sendUserLink,
   setUserStatus,
   updateUserProfile,
+  getUserById,
+  REMOVABLE_FACTORS,
+  removeUserFactor,
+  removeUserPasskey,
+  setUserSignInOptions,
+  setUserSourceDetached,
+  type RemovableFactor,
 } from "../services/users.js";
-import { addGroupManagers, assertRuleAllowed, bulkAddMembers, bulkSetRequestable, createGroup, deleteGroup, freezeGroup, groupMembers, removeGroupManager, removeGroupMember, updateGroup } from "../services/groups.js";
+import { addGroupManagers, addGroupMembers, assertRuleAllowed, bulkAddMembers, bulkSetRequestable, createGroup, deleteGroup, freezeGroup, groupMembers, removeGroupManager, removeGroupMember, setGroupSourceDetached, updateGroup } from "../services/groups.js";
 import { groupManagers } from "../lib/group-managers.js";
 import { notificationFeedFor } from "../lib/notifications.js";
 import { accessTeamDomain } from "../lib/access-logout.js";
@@ -153,7 +170,7 @@ import {
   switchEmail,
 } from "../services/settings.js";
 import { createPolicy, createRole, deletePolicy, deleteRole, normalizePolicy, normalizeRole, updatePolicy, updateRole } from "../services/access.js";
-import { removeDomain, revokeKey, rotateKey, updateKey } from "../services/platform.js";
+import { removeDomain, revokeKey, rollKey, rotateKey, updateKey } from "../services/platform.js";
 import { emailLogoUrl, getAccent, getTemplate, renderEmail, TEMPLATE_INFO, type EmailTemplate, type TemplateKey } from "../lib/email-templates.js";
 import { APP_NAME_MAX, BRAND_NAME_MAX, CUSTOM_CSS_MAX_BYTES, LOGO_MAX_BYTES, SUBTITLE_MAX, defaultBrand, defaultCustomCss, getBrandRow, listBrandRows, mergeBrand, type BrandRow } from "../lib/brands.js";
 import { assignDomainBrand, createBrand, deleteBrand, removeLogo, saveDefaultCustomCss, updateBrand, uploadLogo, type BrandInput } from "../services/branding.js";
@@ -289,7 +306,7 @@ function safeNext(next: string | undefined): string {
 }
 
 /** "Integrations › Cloudflare One" for /admin/integrations/cf-one - names the page whose change is on hold. */
-const STEP_UP_WORDS: Record<string, string> = { "cf-one": "Cloudflare One", scim: "SCIM", mcp: "MCP server", "api-keys": "API keys", saml: "SAML", oidc: "OIDC", ldap: "LDAP", ssf: "Shared Signals", mfa: "MFA" };
+const STEP_UP_WORDS: Record<string, string> = { "cf-one": "Cloudflare", scim: "SCIM", mcp: "MCP server", "api-keys": "API keys", saml: "SAML", oidc: "OIDC", ldap: "LDAP", ssf: "Shared Signals", mfa: "MFA" };
 function stepUpPlace(path: string): string {
   const parts = path.split("?")[0]!.replace(/^\/admin\/?/, "").split("/").filter((p) => p && !/^\d+$/.test(p)).slice(0, 3);
   if (!parts.length) return "the admin console";
@@ -512,7 +529,7 @@ function layout(
     section === "overview"
       ? (crumbs?.[1]?.label === "Performance" ? "performance" : "dashboard")
       : section === "security"
-      ? ({ Policies: "policies", Factors: "factors", Roles: "roles", "Signing keys": "signing-keys" } as Record<string, string>)[crumbs?.[2]?.label ?? ""] ?? "settings"
+      ? ({ Policies: "policies", Factors: "factors", "Risk engine": "risk", Threats: "threats", Roles: "roles", "Signing keys": "signing-keys" } as Record<string, string>)[crumbs?.[2]?.label ?? ""] ?? "settings"
       : section === "branding"
       ? ({ "Email templates": "email-templates", Brands: "brands" } as Record<string, string>)[crumbs?.[2]?.label ?? ""] ?? "settings"
       : section === "groups"
@@ -568,7 +585,7 @@ function oidcEndpointsBlock(env: Env, clientId: string) {
 /** The Integrations pages, which the sidebar lists under their section. Labels double as the third breadcrumb. */
 const INTEGRATION_PAGES = [
   { key: "saml", label: "SAML" },
-  { key: "scim", label: "SCIM provisioning" },
+  { key: "scim", label: "SCIM" },
   { key: "ldap", label: "LDAP" },
   { key: "federation", label: "Federation" },
   { key: "social", label: "Social sign-in" },
@@ -576,7 +593,7 @@ const INTEGRATION_PAGES = [
   { key: "sms", label: "SMS" },
   { key: "api-keys", label: "API keys" },
   { key: "mcp", label: "MCP server" },
-  { key: "cf-one", label: "Cloudflare One" },
+  { key: "cf-one", label: "Cloudflare" },
   { key: "signals", label: "Signals" },
 ] as const;
 type IntegrationPage = (typeof INTEGRATION_PAGES)[number]["key"];
@@ -1173,6 +1190,10 @@ function factorList(factors: FactorKey[]): string {
 admin.get("/admin/users", async (c) => {
   const search = c.req.query("search") ?? "";
   const statusFilter = c.req.query("status") ?? "";
+  // "local" = no source (or detached from one); a number = that SCIM source.
+  const sourceFilter = c.req.query("source") ?? "";
+  const scimSources = await listScimSources(c.env);
+  const sourceNames = new Map(scimSources.map((x) => [x.id, x.name]));
   const mfaFilter = c.req.query("mfa") ?? "";
   const roleFilter = c.req.query("role") ?? "";
   const schemaFilter = c.req.query("schema") ?? "";
@@ -1199,6 +1220,12 @@ admin.get("/admin/users", async (c) => {
     conditions.push("schema_id = ?");
     params.push(Number(schemaFilter));
   }
+  if (sourceFilter === "local") conditions.push("(source_feed_id IS NULL OR source_detached = 1)");
+  else if (sourceFilter === "scim") conditions.push("source_feed_id IS NOT NULL AND source_detached = 0");
+  else if (Number(sourceFilter)) {
+    conditions.push("source_feed_id = ? AND source_detached = 0");
+    params.push(Number(sourceFilter));
+  }
   const whereClause = `WHERE ${conditions.join(" AND ")}`;
 
   const batchResults = await c.env.DB.batch([
@@ -1218,6 +1245,8 @@ admin.get("/admin/users", async (c) => {
   const userSchemas = await listSchemas(c.env, "user");
   const schemaNames = new Map(userSchemas.map((s) => [s.id, s.name]));
   const currentUserId = c.get("user").id;
+  // Groups the bulk "Add to a group" action can target: static, and not maintained by the system.
+  const bulkGroups = (await c.env.DB.prepare("SELECT id, name FROM groups WHERE rule = '' AND system = '' ORDER BY name").all<{ id: number; name: string }>()).results;
 
   const filterSelect = (name: string, current: string, options: [string, string][]) =>
     `<select name="${name}" data-autosubmit style="width:auto; display:inline-block; margin-bottom:0;">
@@ -1229,6 +1258,8 @@ admin.get("/admin/users", async (c) => {
       c,
       `Users (${total.toLocaleString("en")})`,
       `
+      ${c.req.query("notice") ? successBanner(c.req.query("notice")!) : ""}
+      ${c.req.query("error") ? `<p class="error">${escapeHtml(c.req.query("error")!)}</p>` : ""}
             ${cardSection(`
         <form method="GET">
           <div class="row between" style="align-items:flex-start; gap:12px; flex-wrap:wrap;">
@@ -1250,6 +1281,7 @@ admin.get("/admin/users", async (c) => {
                 ["regular", "Regular"],
               ])}
               ${filterSelect("schema", schemaFilter, [["", "All schemas"], ...userSchemas.map((s): [string, string] => [String(s.id), s.name])])}
+              ${filterSelect("source", sourceFilter, [["", "All sources"], ["local", "Local"], ["scim", "SCIM (any source)"], ...scimSources.map((x): [string, string] => [String(x.id), `SCIM: ${x.name}`])])}
               <input type="hidden" name="page" value="1" />
               ${pageSizeSelect(pageSize)}
             </div>
@@ -1259,18 +1291,44 @@ admin.get("/admin/users", async (c) => {
         </form>
       `)}
       ${cardSection(`
+        <div class="bulk-bar" id="bulk-bar">
+          <form method="POST" action="/admin/users/bulk" class="bulk-bar-row" ${confirmAttrs("The action applies to every selected person, on this page and any other.", { title: "Apply to the selected people?", action: "Apply" })}>
+            <div id="bulk-ids"></div>
+            <span class="bulk-bar-count"><strong><span id="bulk-count">0</span></strong> selected</span>
+            <select name="action" id="bulk-action" required style="margin:0; width:auto;">
+              <option value="">Choose an action...</option>
+              <option value="activate">Activate</option>
+              <option value="deactivate">Deactivate (signs them out)</option>
+              <option value="must_change_password">Require a password change at next sign-in</option>
+              <option value="sign_out">Sign out everywhere</option>
+              <option value="add_members">Add to a group</option>
+              <option value="delete" data-danger="Every selected person is removed, on this page and any other, along with their sessions, tokens and group memberships. This cannot be undone." data-danger-title="Delete the selected people?">Delete</option>
+            </select>
+            <span id="bulk-people" style="display:none;">
+              <select name="group_id" style="margin:0; width:auto; min-width:200px;" aria-label="Group">
+                <option value="">Choose a group...</option>
+                ${bulkGroups.map((g) => `<option value="${g.id}">${escapeHtml(g.name)}</option>`).join("")}
+              </select>
+            </span>
+            <button class="secondary" type="submit" id="bulk-apply" disabled style="margin:0;">Apply</button>
+            <button class="secondary" type="button" id="bulk-clear" style="margin:0;">Clear</button>
+          </form>
+          <p class="muted" style="margin:6px 0 0; font-size:12px;">Selection survives paging and filtering. Your own account can't be selected.</p>
+        </div>
         <table>
-          <thead><tr><th>Name</th><th>UPN</th><th>Status</th><th>MFA</th><th>Role</th><th>Schema</th><th style="width:72px;"></th></tr></thead>
+          <thead><tr><th style="width:28px;"><input type="checkbox" id="usel-all" style="width:auto; margin:0;" title="Select all on this page" /></th><th>Name</th><th>UPN</th><th>Status</th><th>MFA</th><th>Role</th><th>Schema</th><th>Source</th><th style="width:72px;"></th></tr></thead>
           <tbody>
             ${(users as (UserRow & { has_passkey: number; has_backup_codes: number })[])
               .map(
                 (u) => `<tr>
+                  <td>${u.id === currentUserId ? "" : `<input type="checkbox" data-usel value="${u.id}" style="width:auto; margin:0;" aria-label="Select ${escapeHtml(u.display_name)}" />`}</td>
                   <td><a href="/admin/users/${u.id}">${avatar(u.id, u.display_name, "sm", { upn: u.upn })}${escapeHtml(u.display_name)}</a></td>
                   <td>${escapeHtml(u.upn)}</td>
-                  <td><span class="badge badge-${u.status}">${u.status}</span></td>
+                  <td><span class="badge badge-${u.status}">${u.status === "active" ? "Active" : "Disabled"}</span>${u.status === "active" && u.active_until ? `<br/><span class="muted" style="font-size:12px;">until ${ts(u.active_until)}</span>` : ""}</td>
                   <td>${factorList(enrolledFactors(u))}</td>
                   <td>${admins.has(u.id) ? '<span class="badge badge-admin">Super Admin</span>' : "-"}</td>
                   <td>${u.schema_id && schemaNames.has(u.schema_id) ? escapeHtml(schemaNames.get(u.schema_id)!) : '<span class="muted">-</span>'}</td>
+                  <td>${u.source_feed_id !== null && !u.source_detached ? `<span title="Provisioned over SCIM">${escapeHtml(sourceNames.get(u.source_feed_id) ?? "SCIM")}</span>` : '<span class="muted">Local</span>'}</td>
                   <td>${rowActions(
                     iconLink(`/admin/users/${u.id}`, "edit", `Edit ${u.display_name}`),
                     u.id === currentUserId
@@ -1283,8 +1341,9 @@ admin.get("/admin/users", async (c) => {
               .join("")}
           </tbody>
         </table>
-        ${paginationControls("/admin/users", page, totalPages, { search, status: statusFilter, mfa: mfaFilter, role: roleFilter, schema: schemaFilter, pageSize })}
+        ${paginationControls("/admin/users", page, totalPages, { search, status: statusFilter, mfa: mfaFilter, role: roleFilter, schema: schemaFilter, source: sourceFilter, pageSize })}
       `)}
+      ${scriptTag(USER_SELECT_SCRIPT)}
       `,
       [{ label: "Admin", href: "/admin" }, { label: "Users" }]
     )
@@ -1442,6 +1501,16 @@ async function importPageHtml(env: Env, kind: "users" | "groups"): Promise<strin
 }
 
 /** Directory search for the console's pickers: up to 20 people matching ?q= by name, UPN or username. */
+/** The ids in ?ids= that still name a row: a remembered list selection drops whatever has been deleted since. */
+async function existingIds(env: Env, table: "users" | "groups", raw: string | undefined): Promise<number[]> {
+  const ids = [...new Set((raw ?? "").split(",").map(Number).filter((n) => Number.isInteger(n) && n > 0))].slice(0, 500);
+  if (!ids.length) return [];
+  const { results } = await env.DB.prepare(`SELECT id FROM ${table} WHERE id IN (SELECT value FROM json_each(?)) ORDER BY id`).bind(JSON.stringify(ids)).all<{ id: number }>();
+  return results.map((r) => r.id);
+}
+
+admin.get("/admin/users/selection", async (c) => c.json({ ids: await existingIds(c.env, "users", c.req.query("ids")) }));
+
 admin.get("/admin/users/lookup", async (c) => {
   const q = (c.req.query("q") ?? "").trim().toLowerCase().slice(0, 100);
   if (!q) return c.json([]);
@@ -1528,6 +1597,45 @@ admin.post("/admin/users/import", async (c) => {
   }
 });
 
+// Registered before /admin/users/:id, which would otherwise take "bulk" for an id.
+/** One action over the people ticked on the users list. Each person is tried separately: one refusal doesn't stop the rest. */
+admin.post("/admin/users/bulk", async (c) => {
+  const body = await c.req.parseBody({ all: true });
+  const ids = [...new Set((Array.isArray(body.user_ids) ? body.user_ids : body.user_ids === undefined ? [] : [body.user_ids]).map(Number).filter(Boolean))].slice(0, 500);
+  const action = String(body.action ?? "");
+  const actions: Record<string, { done: string; run: (id: number) => Promise<unknown> }> = {
+    activate: { done: "Activated", run: (id) => setUserStatus(consoleCtx(c), id, "active") },
+    deactivate: { done: "Deactivated", run: (id) => setUserStatus(consoleCtx(c), id, "disabled") },
+    must_change_password: { done: "Password change required for", run: (id) => setUserSignInOptions(consoleCtx(c), id, { mustChangePassword: true }) },
+    sign_out: { done: "Signed out", run: (id) => revokeUserSessions(consoleCtx(c), id) },
+    delete: { done: "Deleted", run: (id) => deleteUser(consoleCtx(c), id) },
+  };
+  if (action === "add_members") {
+    const groupId = Number(body.group_id);
+    const group = groupId ? await c.env.DB.prepare("SELECT name FROM groups WHERE id = ?").bind(groupId).first<{ name: string }>() : null;
+    if (!group) return c.redirect(`/admin/users?error=${encodeURIComponent("Choose the group to add them to.")}`, 302);
+    actions.add_members = { done: `Added to ${group.name}:`, run: (id) => addGroupMembers(consoleCtx(c), groupId, [id]) };
+  }
+  const chosen = actions[action];
+  if (!chosen) return c.redirect(`/admin/users?error=${encodeURIComponent("Pick an action first.")}`, 302);
+  if (!ids.length) return c.redirect(`/admin/users?error=${encodeURIComponent("Select at least one person.")}`, 302);
+  let applied = 0;
+  const skipped: string[] = [];
+  for (const id of ids) {
+    try {
+      await chosen.run(id);
+      applied++;
+    } catch (e) {
+      if (!(e instanceof ServiceError)) throw e;
+      if (e.status === 404) continue; // Already gone - a stale selection.
+      const upn = (await getUserById(c.env, id))?.upn ?? `#${id}`;
+      skipped.push(`${upn} (${e.message})`);
+    }
+  }
+  const note = `${chosen.done} ${applied} ${applied === 1 ? "person" : "people"}.`;
+  return c.redirect(`/admin/users?notice=${encodeURIComponent(skipped.length ? `${note} Skipped: ${skipped.join("; ")}` : note)}`, 302);
+});
+
 admin.get("/admin/users/new", async (c) => {
   const { results: groups } = await c.env.DB.prepare("SELECT * FROM groups ORDER BY name").all<GroupRow>();
   const domains = await listDomains(c.env);
@@ -1535,7 +1643,12 @@ admin.get("/admin/users/new", async (c) => {
   const requestedSchema = Number(c.req.query("schema"));
   const schema = (await getSchema(c.env, requestedSchema)) ?? (await getSchema(c.env, Number(await defaultSchemaId(c.env, "user"))));
   const schemaAttrs = schema ? await getSchemaAttributes(c.env, schema.id) : [];
-  const emptyValues = Object.fromEntries(schemaAttrs.map((a) => [a.name, ""]));
+  // Changing the schema reloads this page with everything typed so far in the
+  // query string (data-navigate-keep), so nothing has to be entered twice.
+  const typed = (k: string) => (c.req.query(k) ?? "").slice(0, 500);
+  const emptyValues = Object.fromEntries(schemaAttrs.map((a) => [a.name, typed(`attr_${a.name}`)]));
+  const typedGroups = new Set((c.req.queries("group_ids") ?? []).map(Number).filter(Boolean));
+  const typedKind = ["upn", "handle", "phone"].includes(typed("identifier_type")) ? (typed("identifier_type") as "upn" | "handle" | "phone") : "upn";
   const mastered = new Set(await getMasteredFields(c.env));
 
   return c.html(
@@ -1547,25 +1660,29 @@ admin.get("/admin/users/new", async (c) => {
           <div class="field-row">
             <div>
               <label for="given_name">First name</label>
-              <input type="text" id="given_name" name="given_name" required />
+              <input type="text" id="given_name" name="given_name" value="${escapeHtml(typed("given_name"))}" required />
             </div>
             <div>
               <label for="family_name">Last name</label>
-              <input type="text" id="family_name" name="family_name" required />
+              <input type="text" id="family_name" name="family_name" value="${escapeHtml(typed("family_name"))}" required />
+            </div>
+            <div>
+              <label for="display_name">Display name</label>
+              <input type="text" id="display_name" name="display_name" value="${escapeHtml(typed("display_name"))}" maxlength="200" placeholder="First and last name" data-display-name />
             </div>
           </div>
           <label for="username">Sign-in name</label>
           <div class="field-row">
-            <div style="flex:1;">${identifierTypeSelect("upn")}</div>
-            <input type="text" id="username" name="username" placeholder="username" required style="flex:2;" />
-            <div style="flex:1;" id="domain-wrap">${await domainSelect(c.env, "domain", domains[0]?.domain)}</div>
+            <div style="flex:1;">${identifierTypeSelect(typedKind)}</div>
+            <input type="text" id="username" name="username" placeholder="username" value="${escapeHtml(typed("username"))}" required style="flex:2;" />
+            <div style="flex:1;" id="domain-wrap">${await domainSelect(c.env, "domain", typed("domain") || domains[0]?.domain)}</div>
           </div>
           ${scriptTag(IDENT_TYPE_SCRIPT)}
           <div class="card-head" style="margin-top:8px;">
             <h2>Attributes</h2>
             <div class="inline-field">
               <label for="schema_id">Schema</label>
-              <select id="schema_id" name="schema_id" style="margin-bottom:0;" data-navigate="/admin/users/new?schema=">
+              <select id="schema_id" name="schema_id" style="margin-bottom:0;" data-navigate="/admin/users/new?schema=" data-navigate-keep>
                 ${userSchemas.map((s) => `<option value="${s.id}" ${schema?.id === s.id ? "selected" : ""}>${escapeHtml(s.name)}</option>`).join("")}
               </select>
             </div>
@@ -1576,10 +1693,9 @@ admin.get("/admin/users/new", async (c) => {
           ${multiSelect(
             "group_ids",
             groups.filter((g) => !parseRule(g.rule)).map((g) => ({ id: g.id, label: g.name })),
-            new Set<number>(),
+            typedGroups,
             "Search groups..."
           )}
-          <p class="muted">New accounts start inactive - activate them from their page once they're ready to sign in.</p>
           <div class="form-actions end">${cancelLink(`/admin/users`)}<button class="primary" type="submit">Create user</button></div>
         </form>
       `),
@@ -1600,42 +1716,107 @@ admin.post("/admin/users", async (c) => {
     identifier: postedIdentifier(body, "upn"),
     givenName: String(body.given_name ?? ""),
     familyName: String(body.family_name ?? ""),
+    displayName: String(body.display_name ?? ""),
     schemaId,
     attributes,
     groupIds: postedGroupIds,
     status: "disabled",
   });
-  const userId = created.id;
-  const upn = created.upn;
-  const tempPassword = created.password;
-  const displayName = `${String(body.given_name ?? "").trim()} ${String(body.family_name ?? "").trim()}`.trim();
+  const user = (await getUserById(c.env, created.id))!;
+  return c.html(await activateUserPage(c, user, { tempPassword: created.password }));
+});
 
-  return c.html(
-    layout(
-      c,
-      "User created",
-      `${cardSection(`
-        <p class="success" style="margin-top:0;">Created ${escapeHtml(displayName)} (${escapeHtml(upn)}). The account is inactive until you switch it on from their page.</p>
-        ${secretBlock("Temporary password - share with the user securely", tempPassword)}
-        <a href="/admin/users/${userId}"><button class="primary" type="button">Keep this password and continue</button></a>
-      `)}
-      ${
-        (await isEmailConfigured(c.env))
-          ? cardSection(`
-        <h2>Or email them an invitation</h2>
-        <p class="muted" style="margin-top:-6px;">They choose their own password from a link sent to <strong>${escapeHtml(upn)}</strong>, and that activates the account. The temporary password above stops mattering.</p>
-        <form method="POST" action="/admin/users/${userId}/invite"><button class="primary" type="submit">Send invitation</button></form>
-      `)
-          : ""
-      }
-      ${cardSection(`
-        <h2>Or set a password of your own</h2>
-        <p class="muted" style="margin-top:-6px;">Replaces the temporary password above.</p>
-        ${choosePasswordForm(Number(userId), await getPasswordPolicy(c.env))}
-      `)}`,
-      [{ label: "Admin", href: "/admin" }, { label: "Users", href: "/admin/users" }, { label: "User created" }]
-    )
+/**
+ * Straight after creating someone: the one place that decides how they first
+ * sign in - which password, whether the account is on, and what the first
+ * sign-in asks of them. One card, one form.
+ */
+async function activateUserPage(c: Context<{ Bindings: Env }>, user: UserRow, x: { tempPassword?: string; error?: string }) {
+  const emailOn = await isEmailConfigured(c.env);
+  const policy = await getPasswordPolicy(c.env);
+  const policyMfa = (await policyForUser(c.env, user.id))?.requirement === "mfa";
+  const check = (name: string, label: string, hint: string, on: boolean, disabled = false) =>
+    `<label style="display:flex; align-items:flex-start; gap:8px; font-weight:500; margin:10px 0 0;"><input type="checkbox" name="${name}" value="1" ${on ? "checked" : ""} ${disabled ? "disabled" : ""} style="width:auto; margin:3px 0 0;" /><span>${label}<br/><span class="muted" style="font-weight:400;">${hint}</span></span></label>`;
+  return layout(
+    c,
+    "Activate user",
+    cardSection(`
+      <p class="success" style="margin-top:0;">Created ${escapeHtml(user.display_name)} (${escapeHtml(user.upn)}). The account is <strong>inactive</strong>: nobody can sign in to it until it is activated.</p>
+      ${x.error ? `<p class="error">${escapeHtml(x.error)}</p>` : ""}
+      <form method="POST" action="/admin/users/${user.id}/activate">
+        <div class="two-col" style="margin-bottom:0;">
+        <div>
+        <h2 style="margin-top:0;">Sign-in</h2>
+        <label for="activate">Account</label>
+        <div style="display:flex; flex-wrap:wrap; gap:8px; align-items:center;">
+          <select id="activate" name="until" style="width:auto; margin:0;" data-show-custom="activate-custom">
+            <option value="">Leave inactive</option>
+            <option value="none">Active, with no end time</option>
+            ${LIFETIME_PRESETS.map((p) => `<option value="${p.key}">Active for ${p.label}</option>`).join("")}
+            <option value="custom">Active until a date and time...</option>
+          </select>
+          <input type="datetime-local" id="activate-custom" name="until_custom" style="width:auto; margin:0; display:none;" aria-label="Active until" />
+          <input type="hidden" name="tz_offset" value="0" data-tz-offset />
+        </div>
+        <p class="muted" style="margin:6px 0 0;">Inactive accounts cannot sign in. An end time suits a contractor or a temporary account: when it passes, the account goes inactive on its own.</p>
+        ${check("must_change_password", "User must change password at next sign-in", "They are asked for a new password as soon as they sign in with this one.", true)}
+        ${check("mfa_required", "Require MFA", policyMfa ? "Their authentication policy already requires a second factor." : "They set up a second factor at first sign-in, whatever their authentication policy says.", policyMfa || Boolean(user.mfa_required), policyMfa)}
+        </div>
+        <div>
+        <h2 style="margin-top:0;">Password</h2>
+        ${
+          x.tempPassword
+            ? `${secretBlock("Temporary password - share with the user securely", x.tempPassword)}
+               <label for="new_password">Or set a password of your own</label>
+               <input type="password" id="new_password" name="password" minlength="${policy.minLength}" autocomplete="new-password" placeholder="Leave blank to keep the temporary password" style="max-width:340px;" />`
+            : `<label for="new_password">Set a password</label>
+               <input type="password" id="new_password" name="password" minlength="${policy.minLength}" autocomplete="new-password" required style="max-width:340px;" />`
+        }
+        <p class="muted" style="margin-top:-8px;">${escapeHtml(passwordPolicySummary(policy))}</p>
+        </div>
+        </div>
+        <div class="form-actions end">
+          ${emailOn ? `<button class="secondary" type="submit" formaction="/admin/users/${user.id}/invite" formnovalidate title="They choose their own password from a link sent to ${escapeHtml(recipientFor(user))}, and that activates the account.">Email an invitation instead</button>` : ""}
+          <button class="primary" type="submit">Save and continue</button>
+        </div>
+      </form>
+    `),
+    [{ label: "Admin", href: "/admin" }, { label: "Users", href: "/admin/users" }, { label: user.display_name, href: `/admin/users/${user.id}` }, { label: "Activate user" }]
   );
+}
+
+admin.post("/admin/users/:id/activate", async (c) => {
+  const id = Number(c.req.param("id"));
+  const user = await getUserById(c.env, id);
+  if (!user) return consoleError(c, "That item doesn't exist any more - it may have been deleted.", 404);
+  const body = await c.req.parseBody();
+  const chosen = String(body.password ?? "");
+  if (chosen) {
+    // The temporary password was shown once and is gone; on a refused password
+    // the page comes back asking for one.
+    const policyError = validatePassword(chosen, await getPasswordPolicy(c.env));
+    if (policyError) return c.html(await activateUserPage(c, user, { error: policyError }), 400);
+    try {
+      await resetUserPassword(consoleCtx(c), id, chosen);
+    } catch (e) {
+      if (e instanceof ServiceError && e.status === 400) return c.html(await activateUserPage(c, user, { error: e.message }), 400);
+      throw e;
+    }
+  }
+  await setUserSignInOptions(consoleCtx(c), id, {
+    mustChangePassword: body.must_change_password === "1",
+    // A disabled checkbox (the policy already requires it) posts nothing: leave the flag alone.
+    ...((await policyForUser(c.env, id))?.requirement === "mfa" ? {} : { mfaRequired: body.mfa_required === "1" }),
+  });
+  // "active" is the earlier form's switch; `until` is the lifetime choice ("" = leave inactive).
+  let activeUntil: string | null | undefined;
+  try {
+    activeUntil = postedActiveUntil(body);
+  } catch (e) {
+    return c.html(await activateUserPage(c, user, { error: e instanceof Error ? e.message : String(e) }), 400);
+  }
+  if (body.active === "1" || activeUntil !== undefined) await setUserStatus(consoleCtx(c), id, "active", { activeUntil: activeUntil ?? null });
+  return c.redirect(`/admin/users/${id}?saved=1`, 302);
 });
 
 admin.post("/admin/users/:id/reports/:rid/resolve", async (c) => {
@@ -1650,14 +1831,18 @@ admin.post("/admin/users/:id/reports/:rid/resolve", async (c) => {
 
 admin.get("/admin/users/:id", async (c) => {
   const id = Number(c.req.param("id"));
-  const user = await c.env.DB.prepare("SELECT * FROM users WHERE id = ?").bind(id).first<UserRow>();
+  const user = await getUserById(c.env, id);
   if (!user) return consoleError(c, "That item doesn't exist any more - it may have been deleted.", 404);
   const emailOn = await isEmailConfigured(c.env);
 
   const { results: groups } = await c.env.DB.prepare("SELECT * FROM groups ORDER BY name").all<GroupRow>();
-  const { results: memberships } = await c.env.DB.prepare("SELECT group_id FROM group_members WHERE user_id = ?")
+  const { results: memberships } = await c.env.DB.prepare("SELECT group_id, by_source FROM group_members WHERE user_id = ?")
     .bind(id)
-    .all<{ group_id: number }>();
+    .all<{ group_id: number; by_source: number }>();
+  // Where the account comes from: an inbound SCIM source owns what it writes.
+  const source = user.source_feed_id ? await getScimSource(c.env, user.source_feed_id) : null;
+  const owned = isSourceOwned(user);
+  const sourceName = source?.name ?? "its SCIM source";
   const memberGroupIds = new Set(memberships.map((m) => m.group_id));
   const sessions = await listActiveSessionsForUser(c.env, id);
   const apps = await connectedApps(c.env, id);
@@ -1685,15 +1870,40 @@ admin.get("/admin/users/:id", async (c) => {
   const previewing = schema !== null && schema.id !== currentSchemaId;
   const previewLost = previewing ? (lostBySchema.get(schema.id) ?? []) : [];
   const currentSchemaName = userSchemas.find((s) => s.id === currentSchemaId)?.name ?? "none";
-  const mastered = new Set(await getMasteredFields(c.env));
-  const masteredNote = ' <span class="muted" style="font-weight:400;">(mastered by provisioning)</span>';
+  const mastered = new Set(await masteredFieldsFor(c.env, user));
+  const masteredNote = ` <span class="muted" style="font-weight:400;">(${owned ? `from ${escapeHtml(sourceName)}` : "mastered by provisioning"})</span>`;
   const cfConfig = await getCfOne(c.env);
   const risk = cfOneReady(cfConfig) ? await riskScoreFor(c.env, cfConfig!, user.upn) : null;
   const userRisk = (await userRiskView(c.env, id))!;
   const riskHistory = await userRiskHistory(c.env, id, 60);
 
-  const staticGroups = groups.filter((g) => !parseRule(g.rule));
+  // Assignable here: static groups, minus the ones whose membership isn't an
+  // administrator's to set - system groups, and memberships a source placed.
+  const placedBySource = new Set(memberships.filter((m) => m.by_source).map((m) => m.group_id));
+  const staticGroups = groups.filter((g) => !parseRule(g.rule) && !g.system && !placedBySource.has(g.id));
+  const fixedGroups = groups.filter((g) => memberGroupIds.has(g.id) && !parseRule(g.rule) && (g.system || placedBySource.has(g.id)));
   const dynamicGroups = dynamicGroupsFor(user, groups);
+  // Sign-in options (Security card).
+  const passwordPolicy = await getPasswordPolicy(c.env);
+  const userPolicy = await policyForUser(c.env, id);
+  const policyRequiresMfa = userPolicy?.requirement === "mfa";
+  const pwDue = await passwordChangeDue(c.env, user);
+  // Security tab: each second factor on its own row.
+  const passkeys = await listPasskeys(c.env, id);
+  const backupLeft = await countRemainingBackupCodes(c.env, id);
+  // Logs tab: both tables are searched and paged through the query string.
+  const base = `/admin/users/${id}`;
+  const siQ = (c.req.query("si_q") ?? "").trim().slice(0, 100);
+  const evQ = (c.req.query("ev_q") ?? "").trim().slice(0, 100);
+  const allSignIns = await signInHistory(c.env, user, 500);
+  const siNeedle = siQ.toLowerCase();
+  const foundSignIns = siNeedle ? allSignIns.filter((e) => [e.ok ? "signed in" : e.reason || "failed", e.method, e.ip ?? "", e.device].some((v) => v.toLowerCase().includes(siNeedle))) : allSignIns;
+  const siPages = Math.max(1, Math.ceil(foundSignIns.length / LOG_PAGE_SIZE));
+  const siPage = Math.min(siPages, pageParam(c.req.query("si_page")));
+  const signIns = foundSignIns.slice((siPage - 1) * LOG_PAGE_SIZE, siPage * LOG_PAGE_SIZE);
+  const evPage = pageParam(c.req.query("ev_page"));
+  const { rows: events, total: evTotal } = await userEvents(c.env, user, { q: evQ, limit: LOG_PAGE_SIZE, offset: (evPage - 1) * LOG_PAGE_SIZE });
+  const evPages = Math.max(1, Math.ceil(evTotal / LOG_PAGE_SIZE));
 
   // The record exactly as the API and provisioning syncs see it: the row plus
   // its parsed attributes, addresses and memberships - never the credential
@@ -1732,6 +1942,7 @@ admin.get("/admin/users/:id", async (c) => {
       user.display_name,
       `
       ${c.req.query("saved") ? successBanner("Saved.") : ""}
+      ${c.req.query("error") ? `<p class="error">${escapeHtml(c.req.query("error")!)}</p>` : ""}
       ${c.req.query("sent") === "invite" ? successBanner(`Invitation sent to ${recipientFor(user)}.`) : ""}
       ${c.req.query("sent") === "reset" ? successBanner(`Password reset link sent to ${recipientFor(user)}.`) : ""}
       ${c.req.query("send_error") ? `<p class="error">The email could not be sent: ${escapeHtml(c.req.query("send_error") ?? "")}</p>` : ""}
@@ -1743,7 +1954,27 @@ admin.get("/admin/users/:id", async (c) => {
         </div>`
         )
         .join("")}
-      <form method="POST" action="/admin/users/${id}" id="user-form">
+      <div class="tabs" data-tabs role="tablist">
+        <button type="button" role="tab" data-tab="identity">Identity</button>
+        <button type="button" role="tab" data-tab="groups">Groups</button>
+        <button type="button" role="tab" data-tab="security">Security</button>
+        <button type="button" role="tab" data-tab="logs">Log</button>
+      </div>
+      <form method="POST" action="/admin/users/${id}" id="user-form" data-dirty-guard>
+        <input type="hidden" name="_tab" value="identity" data-tab-current />
+        <div data-tab-panel="identity">
+        ${
+          source
+            ? `<div class="notice-warn" style="display:flex; justify-content:space-between; align-items:center; gap:16px; margin-bottom:14px;">
+                <div>${
+                  owned
+                    ? `<strong>Provisioned by ${escapeHtml(source.name)}</strong> over SCIM. The fields it sends are read-only here; change them in ${escapeHtml(source.name)}. Everything else, and the password and second factors, are managed here.`
+                    : `<strong>Detached from ${escapeHtml(source.name)}.</strong> This is a local account now: everything is editable here, and updates ${escapeHtml(source.name)} sends for it are refused.`
+                }</div>
+                <button class="secondary" type="submit" form="source-form" style="flex-shrink:0;">${owned ? "Detach" : "Attach again"}</button>
+              </div>`
+            : ""
+        }
         ${cardSection(`
           <h2>Identity</h2>
           <div class="field-row">
@@ -1754,6 +1985,10 @@ admin.get("/admin/users/:id", async (c) => {
             <div>
               <label for="family_name">Last name${mastered.has("family_name") ? masteredNote : ""}</label>
               <input type="text" id="family_name" name="family_name" value="${escapeHtml(user.family_name)}" ${mastered.has("family_name") ? "disabled" : ""} />
+            </div>
+            <div>
+              <label for="display_name">Display name${mastered.has("display_name") ? masteredNote : ""}</label>
+              <input type="text" id="display_name" name="display_name" maxlength="200" value="${escapeHtml(user.display_name)}" placeholder="First and last name" data-display-name ${mastered.has("display_name") ? "disabled" : ""} />
             </div>
           </div>
           <label for="username">Sign-in name${mastered.has("upn") ? masteredNote : ""}</label>
@@ -1773,23 +2008,30 @@ admin.get("/admin/users/:id", async (c) => {
           <div class="email-row muted" style="font-size:0.75rem; font-weight:600; text-transform:uppercase; letter-spacing:0.04em; margin-bottom:4px;">
             <span>Address</span><span>Type</span><span>Primary</span><span></span>
           </div>
-          <div id="email-rows">${(userEmails.length ? userEmails : [undefined]).map((e) => userEmailRowHtml(e, mastered.has("emails"))).join("")}</div>
+          <div id="email-rows" data-primary-group>${userEmails.map((e) => userEmailRowHtml(e, mastered.has("emails"))).join("")}</div>
           ${
             mastered.has("emails")
-              ? ""
+              ? userEmails.length ? "" : '<p class="muted">None.</p>'
               : `<template id="email-row-template">${userEmailRowHtml()}</template>
-          <button type="button" class="secondary" data-append-template="email-row-template" data-append-to="email-rows">+ Add address</button>
-          <datalist id="email-type-options"><option value="work"></option><option value="home"></option><option value="other"></option></datalist>`
+          <button type="button" class="secondary" data-append-template="email-row-template" data-append-to="email-rows">+ Add address</button>`
           }
         `)}
         ${cardSection(`
           <h2>Phone numbers${mastered.has("phones") ? masteredNote : ""}</h2>
-          <p class="muted">+E.164 numbers that also resolve this account at sign-in. One per line.</p>
-          <textarea name="phones" rows="4" placeholder="+15551234567" ${mastered.has("phones") ? "disabled" : ""}>${escapeHtml(userPhones.map((p) => p.phone).join("\n"))}</textarea>
+          <p class="muted">Numbers on the account; any of them also finds the account at sign-in. Pick the country, then type the number.</p>
+          <input type="hidden" name="phones_form" value="1" />
+          <div class="phone-row muted" style="font-size:0.75rem; font-weight:600; text-transform:uppercase; letter-spacing:0.04em; margin-bottom:4px;">
+            <span>Country</span><span>Number</span><span>Type</span><span></span>
+          </div>
+          <div id="phone-rows">${userPhones.map((p) => userPhoneRowHtml(p, mastered.has("phones"))).join("")}</div>
+          ${
+            mastered.has("phones")
+              ? userPhones.length ? "" : '<p class="muted">None.</p>'
+              : `<template id="phone-row-template">${userPhoneRowHtml()}</template>
+          <button type="button" class="secondary" data-append-template="phone-row-template" data-append-to="phone-rows">+ Add number</button>`
+          }
         `)}
         </div>
-
-        <div class="two-col">
 
         ${cardSection(`
           <div class="card-head">
@@ -1810,17 +2052,40 @@ admin.get("/admin/users/:id", async (c) => {
           }
           ${await userSchemaAttributesHtml(c, schemaAttrs, attrValues, id, mastered)}
         `)}
+      ${cardSection(`
+        <details>
+          <summary><h2 style="display:inline; margin:0;">Raw record</h2></summary>
+          <p class="muted" style="margin-top:10px;">The user object exactly as the API and provisioning syncs see it - credential material (hashes, salts, TOTP secrets) excluded.</p>
+          ${codeBlock(rawUserJson, { style: "max-height:420px; overflow:auto;" })}
+        </details>
+      `)}
+        </div>
 
+        <div data-tab-panel="groups">
         ${cardSection(`
           <h2>Groups</h2>
           <h3>Assigned</h3>
-          <p class="muted" style="margin-top:-4px;">Static groups this person is added to directly.</p>
+          <p class="muted" style="margin-top:-4px;">Static groups this person is added to directly${owned ? `, here rather than by ${escapeHtml(sourceName)}` : ""}.</p>
           ${multiSelect(
             "group_ids",
             staticGroups.map((g) => ({ id: g.id, label: g.name })),
             new Set([...memberGroupIds].filter((gid) => staticGroups.some((g) => g.id === gid))),
             "Search groups..."
           )}
+          ${
+            fixedGroups.some((g) => placedBySource.has(g.id))
+              ? `<h3>From ${escapeHtml(sourceName)}</h3>
+                 <p class="muted" style="margin-top:-4px;">Memberships ${escapeHtml(sourceName)} set. They are read-only here: change them in ${escapeHtml(sourceName)}.</p>
+                 <div style="display:flex; flex-wrap:wrap; gap:6px;">${fixedGroups.filter((g) => placedBySource.has(g.id)).map((g) => `<a class="pill pill-locked" href="/admin/groups/${g.id}" title="Set by ${escapeHtml(sourceName)}; read-only here">${escapeHtml(g.name)}</a>`).join("")}</div>`
+              : ""
+          }
+          ${
+            fixedGroups.some((g) => !placedBySource.has(g.id))
+              ? `<h3>Automatic</h3>
+                 <p class="muted" style="margin-top:-4px;">Memberships ${escapeHtml(c.get("appName"))} keeps itself. They can't be changed here.</p>
+                 <div style="display:flex; flex-wrap:wrap; gap:6px;">${fixedGroups.filter((g) => !placedBySource.has(g.id)).map((g) => `<a class="pill pill-locked" href="/admin/groups/${g.id}">${escapeHtml(g.name)}</a>`).join("")}</div>`
+              : ""
+          }
           <h3>Dynamic</h3>
           <p class="muted" style="margin-top:-4px;">Groups whose rules match this person's attributes. Membership follows the attributes - change them to change it.</p>
           ${
@@ -1833,7 +2098,7 @@ admin.get("/admin/users/:id", async (c) => {
         `)}
         </div>
 
-        <div class="form-actions end" style="margin:0 0 18px;">
+        <div class="sticky-actions" data-tab-panel="identity groups">
           ${
             isSelf
               ? ""
@@ -1842,13 +2107,49 @@ admin.get("/admin/users/:id", async (c) => {
                   confirm: confirmAttrs(`Deleting ${user.display_name} cannot be undone. Their sessions, tokens and group memberships are removed with them. To keep the account but stop sign-ins, switch it to Inactive instead.`, { title: "Delete this user?", action: "Delete user", danger: true }),
                 })
           }
+          <span class="muted" data-dirty-note hidden>Unsaved changes</span>
+          <span class="spacer"></span>
           ${cancelLink(`/admin/users/${id}`)}
           <button class="primary" type="submit">Save</button>
         </div>
       </form>
 
+      ${source ? `<form method="POST" action="/admin/users/${id}/source" id="source-form" ${confirmAttrs(owned ? `${user.display_name} becomes a local account: every field is editable here, and updates from ${source.name} for it are refused until you attach it again.` : `${source.name} owns the fields it sends again, and its next update is applied.`, { title: owned ? `Detach from ${source.name}?` : `Attach to ${source.name} again?`, action: owned ? "Detach" : "Attach" })}><input type="hidden" name="detach" value="${owned ? 1 : 0}" /></form>` : ""}
+      <div data-tab-panel="security">
       ${cardSection(`
         <h2>Security</h2>
+        <div class="sec-row">
+          <div>
+            <h3>Account status <span class="badge ${user.status === "active" ? "badge-active" : "badge-disabled"}">${user.status === "active" ? "Active" : "Inactive"}</span>${user.status_override ? ' <span class="badge badge-pending">Overrides the source</span>' : ""}</h3>
+            <p class="muted">${
+              user.status === "active"
+                ? user.active_until
+                  ? `Active until <strong>${ts(user.active_until)}</strong>. Then the account goes inactive and every session ends.`
+                  : "Active with no end time."
+                : "Inactive: they cannot sign in."
+            }${owned && user.source_active === 0 ? ` ${escapeHtml(sourceName)} has deactivated this account${user.status === "active" ? "; your activation stands until it ends or you switch it off" : ". You can still activate it, for a while or with no end"}.` : ""}</p>
+            ${isSelf ? '<p class="muted">You cannot deactivate or put an end time on your own account.</p>' : ""}
+          </div>
+          ${
+            isSelf
+              ? ""
+              : `<div style="display:flex; flex-wrap:wrap; gap:8px; align-items:center; justify-content:flex-end;">
+                  <form method="POST" action="/admin/users/${id}/status" style="display:flex; flex-wrap:wrap; gap:8px; align-items:center;">
+                    <input type="hidden" name="status" value="active" />
+                    <label for="until" style="margin:0;">${user.status === "active" ? "Keep active" : "Activate"}</label>
+                    <select id="until" name="until" style="width:auto; margin:0;" data-show-custom="until-custom">
+                      <option value="none">with no end time</option>
+                      ${LIFETIME_PRESETS.map((p) => `<option value="${p.key}">for ${p.label}</option>`).join("")}
+                      <option value="custom">until a date and time...</option>
+                    </select>
+                    <input type="datetime-local" id="until-custom" name="until_custom" style="width:auto; margin:0; display:none;" aria-label="Active until" />
+                    <input type="hidden" name="tz_offset" value="0" data-tz-offset />
+                    <button class="secondary" type="submit">${user.status === "active" ? "Apply" : "Activate"}</button>
+                  </form>
+                  ${user.status !== "active" ? "" : `<form method="POST" action="/admin/users/${id}/status" ${confirmAttrs("They are signed out of every session and cannot sign in until reactivated. Their account and data are kept.", { title: "Deactivate this account?", action: "Deactivate" })}><input type="hidden" name="status" value="disabled" /><button class="secondary" type="submit">Deactivate</button></form>`}
+                </div>`
+          }
+        </div>
         <div class="sec-row">
           <div>
             <h3>Password</h3>
@@ -1873,18 +2174,45 @@ admin.get("/admin/users/:id", async (c) => {
         </div>`
             : ""
         }
-        <div class="sec-row">
+        <div class="sec-row" style="align-items:flex-start;">
           <div>
-            <h3>Multi-factor authentication <span class="badge ${countedFactors.length ? "badge-active" : "badge-disabled"}">${countedFactors.length ? "Enrolled" : "Not enrolled"}</span></h3>
-            <p class="muted">${(["totp", "passkey", "email_otp", "sms_otp", "security_questions"] as const)
-              .map((f) => `${f === "passkey" ? "Passkeys" : FACTOR_SHORT_LABELS[f]}: ${factors.includes(f) ? "enrolled" : "not enrolled"}${(f === "security_questions" || f === "sms_otp") && userIsAdmin && factors.includes(f) ? " (does not count for an administrator)" : ""}`)
-              .join(" &middot; ")}</p>
-            <p class="muted">Resetting clears their authenticator, backup codes, email and SMS codes, security questions and remembered devices; they enrol again at next sign-in.</p>
+            <h3>Sign-in options${pwDue ? ` <span class="badge badge-disabled">${pwDue === "expired" ? "Password expired" : "Password change pending"}</span>` : ""}</h3>
+            <form method="POST" action="/admin/users/${id}/signin-options" id="signin-options">
+              ${signInOption("must_change_password", "User must change password at next sign-in", "They are asked for a new password as soon as they next sign in. Clears itself once they change it.", Boolean(user.must_change_password))}
+              ${signInOption("password_reset_blocked", "User cannot reset password", "The \"Forgot password\" link sends them nothing; only an administrator can reset it.", Boolean(user.password_reset_blocked))}
+              ${signInOption("password_never_expires", "Password never expires", passwordPolicy.maxAgeDays ? `Exempt from the ${passwordPolicy.maxAgeDays}-day maximum password age.` : "Exempt from a maximum password age. None is set under Security &rarr; Settings, so no password expires yet.", Boolean(user.password_never_expires))}
+              ${signInOption("mfa_required", "Require MFA", policyRequiresMfa ? `Set by the authentication policy <strong>${escapeHtml(userPolicy?.name ?? "")}</strong>, so it cannot be changed here.` : "A second factor is required at sign-in, whatever their authentication policy says.", policyRequiresMfa || Boolean(user.mfa_required), policyRequiresMfa)}
+            </form>
           </div>
-          <form method="POST" action="/admin/users/${id}/reset-mfa"
-            ${confirmAttrs("Their authenticator, backup codes, email codes, security questions and remembered devices are removed. They will be asked to enrol again.", { title: "Reset MFA for this user?", action: "Reset MFA" })}>
-            <button class="secondary" type="submit" ${anyMfa ? "" : "disabled"}>Reset MFA</button>
-          </form>
+          <button class="secondary" type="submit" form="signin-options">Save options</button>
+        </div>
+        <div class="sec-row" style="align-items:flex-start;">
+          <div style="flex:1; min-width:0;">
+            <h3>Multi-factor authentication <span class="badge ${countedFactors.length ? "badge-active" : "badge-disabled"}">${countedFactors.length ? "Enrolled" : "Not enrolled"}</span></h3>
+            <p class="muted">What they can present as a second step at sign-in. Reset one method to remove just that; <strong>Reset all</strong> also clears remembered devices, and they enrol again at next sign-in.</p>
+            <table>
+              <thead><tr><th>Method</th><th>Status</th><th>Details</th><th></th></tr></thead>
+              <tbody>
+                ${factorRow(id, "totp", "Authenticator app", "Six-digit codes from an app", Boolean(user.mfa_enabled), "")}
+                ${
+                  passkeys.length
+                    ? passkeys
+                        .map((p) => `<tr><td><strong>Passkey</strong><br/><span class="muted">${escapeHtml(p.name || "Unnamed")}</span></td><td><span class="badge badge-active">Enrolled</span></td><td class="muted">Added ${ts(p.created_at, { dateOnly: true })} &middot; ${p.last_used_at ? `last used ${ts(p.last_used_at)}` : "never used"}</td>
+                          <td style="text-align:right;"><form method="POST" action="/admin/users/${id}/passkeys/${encodeURIComponent(p.id)}/remove" style="margin:0;" ${confirmAttrs("They can no longer sign in with this passkey.", { title: "Remove this passkey?", action: "Remove passkey", danger: true })}><button class="secondary small" type="submit">Remove</button></form></td></tr>`)
+                        .join("")
+                    : `<tr><td><strong>Passkeys</strong><br/><span class="muted">Fingerprint, face or security key</span></td><td><span class="badge badge-neutral">Not enrolled</span></td><td class="muted"></td><td></td></tr>`
+                }
+                ${factorRow(id, "email_otp", "Email codes", `A code sent to ${escapeHtml(recipientFor(user))}`, Boolean(user.email_otp_enabled), "")}
+                ${factorRow(id, "sms_otp", "SMS codes", "A code sent by text message", Boolean(user.sms_otp_enabled), userIsAdmin && user.sms_otp_enabled ? "Does not count for an administrator" : "")}
+                ${factorRow(id, "security_questions", "Security questions", "Answers they chose", Boolean(user.security_questions_enabled), userIsAdmin && user.security_questions_enabled ? "Does not count for an administrator" : "")}
+                ${factorRow(id, "backup_codes", "Backup codes", "Single-use emergency codes", backupLeft > 0, backupLeft > 0 ? `${backupLeft} unused` : "")}
+              </tbody>
+            </table>
+            <form method="POST" action="/admin/users/${id}/reset-mfa" style="margin-top:12px; text-align:right;"
+              ${confirmAttrs("Their authenticator, backup codes, email and SMS codes, security questions and remembered devices are removed. They will be asked to enrol again.", { title: "Reset all MFA for this user?", action: "Reset all", danger: true })}>
+              <button class="secondary" type="submit" ${anyMfa || backupLeft > 0 ? "" : "disabled"}>Reset all</button>
+            </form>
+          </div>
         </div>
         <div class="sec-row">
           <div>
@@ -1945,13 +2273,34 @@ admin.get("/admin/users/:id", async (c) => {
       `)}
       </div>
 
+      </div>
+
+      <div data-tab-panel="logs">
+      <span id="signins"></span>
       ${cardSection(`
-        <details>
-          <summary><h2 style="display:inline; margin:0;">Raw record</h2></summary>
-          <p class="muted" style="margin-top:10px;">The user object exactly as the API and provisioning syncs see it - credential material (hashes, salts, TOTP secrets) excluded.</p>
-          ${codeBlock(rawUserJson, { style: "max-height:420px; overflow:auto;" })}
-        </details>
+        <div class="row between" style="margin:0 0 6px;"><h2 style="margin:0;">Sign-in history</h2><span class="muted">${foundSignIns.length}${siQ ? " matching" : ""}${allSignIns.length === 500 ? " (latest 500)" : ""}</span></div>
+        ${tabSearchForm(base, "logs", "si_q", siQ, "Search result, method, IP or device", { ev_q: evQ, ev_page: evPage > 1 ? String(evPage) : "" })}
+        ${
+          signIns.length
+            ? `<table><thead><tr><th>When</th><th>Result</th><th>Method</th><th>IP</th><th>Device</th></tr></thead><tbody>${signIns
+                .map((e) => `<tr><td class="muted">${ts(e.at)}</td><td>${e.ok ? '<span class="badge badge-active">Signed in</span>' : `<span class="badge badge-disabled">${escapeHtml(e.reason || "Failed")}</span>`}</td><td>${escapeHtml(e.method)}</td><td>${e.ip && bareIp(e.ip) ? `<a href="/admin/ip/${encodeURIComponent(bareIp(e.ip)!)}">${escapeHtml(e.ip)}</a>` : escapeHtml(e.ip ?? "")}</td><td class="muted">${escapeHtml(e.device)}</td></tr>`)
+                .join("")}</tbody></table>
+               ${paginationControls(base, siPage, siPages, { si_q: siQ, ev_q: evQ, ev_page: evPage > 1 ? evPage : "" }, "logs", "si_page")}`
+            : `<p class="muted">${siQ ? `No sign-in matches "${escapeHtml(siQ)}".` : "No sign-ins recorded."}</p>`
+        }
       `)}
+      ${cardSection(`
+        <div class="row between" style="margin:0 0 6px;"><h2 style="margin:0;">Events</h2><span><span class="muted">${evTotal}${evQ ? " matching" : ""} &middot; </span><a href="/admin/audit?search=${encodeURIComponent(user.upn)}">Open in the Log &rarr;</a></span></div>
+        <p class="muted">Every log entry about this person or made by them: changes to the account, sign-ins, resets, and what they did as an administrator. Click a row for its details.</p>
+        ${tabSearchForm(base, "logs", "ev_q", evQ, "Search action, actor, target, IP or details", { si_q: siQ, si_page: siPage > 1 ? String(siPage) : "" })}
+        ${
+          events.length
+            ? `${eventRowsTable(events)}
+               ${paginationControls(base, Math.min(evPage, evPages), evPages, { ev_q: evQ, si_q: siQ, si_page: siPage > 1 ? siPage : "" }, "logs", "ev_page")}`
+            : `<p class="muted">${evQ ? `No entry matches "${escapeHtml(evQ)}".` : "Nothing recorded yet."}</p>`
+        }
+      `)}
+      </div>
       `,
       [{ label: "Admin", href: "/admin" }, { label: "Users", href: "/admin/users" }, { label: user.display_name }],
       undefined,
@@ -1960,28 +2309,195 @@ admin.get("/admin/users/:id", async (c) => {
   );
 });
 
+/** A posted lifetime choice ("none", a preset, or "custom" + a local date-time and the browser's UTC offset) as an end time. */
+function postedActiveUntil(body: Record<string, unknown>): string | null | undefined {
+  const choice = String(body.until ?? "");
+  if (!choice) return undefined;
+  // datetime-local ("2027-01-05T17:30") carries no zone: the form sends the
+  // browser's offset from UTC with it (minutes, positive west of UTC).
+  const local = String(body.until_custom ?? "");
+  const asUtc = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(local) ? Date.parse(`${local}:00Z`) + (Number(body.tz_offset) || 0) * 60_000 : NaN;
+  const customUtc = choice === "custom" && Number.isFinite(asUtc) ? new Date(asUtc).toISOString() : "";
+  return activeUntilFromChoice(choice, customUtc);
+}
+
 admin.post("/admin/users/:id/status", async (c) => {
   const id = Number(c.req.param("id"));
-  const status = String((await c.req.parseBody()).status ?? "") === "active" ? "active" : "disabled";
-  await setUserStatus(consoleCtx(c), id, status);
+  const body = await c.req.parseBody();
+  const status = String(body.status ?? "") === "active" ? "active" : "disabled";
+  let activeUntil: string | null | undefined;
+  try {
+    activeUntil = status === "active" ? postedActiveUntil(body) : undefined;
+  } catch (e) {
+    return c.redirect(`/admin/users/${id}?error=${encodeURIComponent(e instanceof Error ? e.message : String(e))}#security`, 302);
+  }
+  await setUserStatus(consoleCtx(c), id, status, { activeUntil });
+  return c.redirect(`/admin/users/${id}?saved=1${body.until !== undefined || status === "disabled" ? "#security" : ""}`, 302);
+});
+
+admin.post("/admin/users/:id/source", async (c) => {
+  const id = Number(c.req.param("id"));
+  await setUserSourceDetached(consoleCtx(c), id, String((await c.req.parseBody()).detach ?? "") === "1");
   return c.redirect(`/admin/users/${id}?saved=1`, 302);
 });
+
+const LOG_PAGE_SIZE = 20;
+
+/** A page number from the query string, at least 1. */
+const pageParam = (raw: string | undefined) => Math.min(100_000, Math.max(1, Math.floor(Number(raw)) || 1));
+
+/**
+ * The search box of a table that lives on a tab: a GET form back to the page,
+ * landing on the tab (`hash`), carrying the page's other query values along.
+ */
+function tabSearchForm(base: string, hash: string, name: string, value: string, placeholder: string, keep: Record<string, string>): string {
+  const kept = Object.entries(keep).filter(([, v]) => v !== "");
+  return `<form method="GET" action="${base}#${hash}" style="margin:0 0 12px;">
+    ${kept.map(([k, v]) => `<input type="hidden" name="${k}" value="${escapeHtml(v)}" />`).join("")}
+    <div style="display:flex; gap:8px; flex-wrap:wrap;">
+      <input type="search" name="${name}" placeholder="${escapeHtml(placeholder)}" value="${escapeHtml(value)}" style="max-width:280px; margin-bottom:0;" />
+      <button class="secondary" type="submit">Search</button>
+      ${value ? `<a href="${base}${kept.length ? `?${new URLSearchParams(kept).toString()}` : ""}#${hash}"><button class="link-button" type="button">Clear</button></a>` : ""}
+    </div>
+  </form>`;
+}
+
+/**
+ * A log entry's details. An update's `changes` are laid out as a table - what
+ * each field was and what it became - and the rest stays as JSON.
+ */
+function eventDetailsHtml(raw: string | null): string {
+  if (!raw) return "";
+  let parsed: Record<string, unknown> | null = null;
+  try {
+    const v = JSON.parse(raw) as unknown;
+    if (v && typeof v === "object" && !Array.isArray(v)) parsed = v as Record<string, unknown>;
+  } catch {
+    /* not JSON: shown as it is */
+  }
+  const changes = parsed?.changes && typeof parsed.changes === "object" ? (parsed.changes as Changes) : null;
+  if (!parsed || !changes) return `<div><span class="muted">Details:</span> <code>${escapeHtml(raw)}</code></div>`;
+  const { changes: _c, ...rest } = parsed;
+  const rows = Object.entries(changes).map(([field, c]) => describeChange(field, c as { from: unknown; to: unknown }));
+  return `<div><span class="muted">Changes:</span>
+      <table class="changes-table"><thead><tr><th>Field</th><th>Was</th><th>Now</th></tr></thead><tbody>
+        ${rows.map((r) => `<tr><td><code>${escapeHtml(r.field)}</code></td><td>${escapeHtml(r.from)}</td><td>${escapeHtml(r.to)}</td></tr>`).join("")}
+      </tbody></table>
+    </div>
+    ${Object.keys(rest).length ? `<div><span class="muted">Details:</span> <code>${escapeHtml(JSON.stringify(rest))}</code></div>` : ""}`;
+}
+
+/** Log entries as the Log page shows them: one row each, opening to the IP, user agent and details. */
+function eventRowsTable(events: AuditLogRow[], extra: { head: string; cell: (e: AuditLogRow) => string }[] = []): string {
+  return `<table><thead><tr><th>Time</th>${extra.map((x) => `<th>${x.head}</th>`).join("")}<th>Actor</th><th>Action</th><th>Outcome</th><th>Target</th></tr></thead><tbody>${events
+    .map((e) => `<tr class="audit-row" data-toggle-next="open">
+      <td class="muted" style="white-space:nowrap;">${ts(e.at)}</td>
+      ${extra.map((x) => `<td>${x.cell(e)}</td>`).join("")}
+      <td>${escapeHtml(e.actor_upn ?? "system")}</td>
+      <td><code>${escapeHtml(e.action)}</code></td>
+      <td>${outcomeBadge(e.outcome)}</td>
+      <td>${escapeHtml(e.target ?? "")}</td>
+    </tr>
+    <tr class="audit-detail"><td colspan="${5 + extra.length}"><div class="audit-detail-content">
+      <div><span class="muted">IP:</span> ${e.ip && bareIp(e.ip) ? `<a href="/admin/ip/${encodeURIComponent(bareIp(e.ip)!)}">${escapeHtml(e.ip)}</a>` : escapeHtml(e.ip ?? "unknown")}</div>
+      <div><span class="muted">User-Agent:</span> ${escapeHtml(e.user_agent ?? "unknown")}</div>
+      ${eventDetailsHtml(e.details)}
+    </div></td></tr>`)
+    .join("")}</tbody></table>`;
+}
+
+const FACTOR_RESET_NOTES: Record<RemovableFactor, string> = {
+  totp: "Their authenticator app stops working for sign-in. They can set one up again.",
+  email_otp: "They can no longer sign in with a code sent by email until they turn it on again.",
+  sms_otp: "They can no longer sign in with a code sent by text until they turn it on again.",
+  security_questions: "Their security questions and answers are removed.",
+  backup_codes: "Every unused backup code stops working.",
+};
+
+admin.post("/admin/users/:id/factors/:type/reset", async (c) => {
+  const id = Number(c.req.param("id"));
+  const user = await getUserById(c.env, id);
+  if (!user) return consoleError(c, "That item doesn't exist any more - it may have been deleted.", 404);
+  const type = c.req.param("type") as RemovableFactor;
+  if (!REMOVABLE_FACTORS.includes(type)) return c.redirect(`/admin/users/${id}#security`, 302);
+  await removeUserFactor(consoleCtx(c), user, type);
+  return c.redirect(`/admin/users/${id}?saved=1#security`, 302);
+});
+
+admin.post("/admin/users/:id/passkeys/:cid/remove", async (c) => {
+  const id = Number(c.req.param("id"));
+  const user = await getUserById(c.env, id);
+  if (!user) return consoleError(c, "That item doesn't exist any more - it may have been deleted.", 404);
+  await removeUserPasskey(consoleCtx(c), user, c.req.param("cid"));
+  return c.redirect(`/admin/users/${id}?saved=1#security`, 302);
+});
+
+/** One second factor on the user page: what it is, whether it is enrolled, and a Reset for just that factor. */
+function factorRow(userId: number, type: RemovableFactor, name: string, what: string, enrolled: boolean, detail: string): string {
+  return `<tr><td><strong>${name}</strong><br/><span class="muted">${what}</span></td>
+    <td><span class="badge ${enrolled ? "badge-active" : "badge-neutral"}">${enrolled ? "Enrolled" : "Not enrolled"}</span></td>
+    <td class="muted">${escapeHtml(detail)}</td>
+    <td style="text-align:right;">${enrolled ? `<form method="POST" action="/admin/users/${userId}/factors/${type}/reset" style="margin:0;" ${confirmAttrs(FACTOR_RESET_NOTES[type], { title: `Reset ${name.toLowerCase()}?`, action: "Reset", danger: true })}><button class="secondary small" type="submit">Reset</button></form>` : ""}</td></tr>`;
+}
+
+/** One checkbox of the user page's sign-in options. */
+function signInOption(name: string, label: string, hint: string, on: boolean, disabled = false): string {
+  return `<label style="display:flex; align-items:flex-start; gap:8px; font-weight:500; margin:8px 0 0;"><input type="checkbox" name="${name}" value="1" ${on ? "checked" : ""} ${disabled ? "disabled" : ""} style="width:auto; margin:3px 0 0;" /><span>${label}<br/><span class="muted" style="font-weight:400;">${hint}</span></span></label>`;
+}
+
+admin.post("/admin/users/:id/signin-options", async (c) => {
+  const id = Number(c.req.param("id"));
+  const body = await c.req.parseBody();
+  await setUserSignInOptions(consoleCtx(c), id, {
+    mustChangePassword: body.must_change_password === "1",
+    passwordResetBlocked: body.password_reset_blocked === "1",
+    passwordNeverExpires: body.password_never_expires === "1",
+    // Disabled (and so not posted) while the policy requires it: keep the stored flag.
+    ...((await policyForUser(c.env, id))?.requirement === "mfa" ? {} : { mfaRequired: body.mfa_required === "1" }),
+  });
+  return c.redirect(`/admin/users/${id}?saved=1#security`, 302);
+});
+
+const EMAIL_TYPES = ["personal", "work", "other"];
+const PHONE_TYPES = ["mobile", "home", "work", "other"];
+
+/** A type <select>; a stored value outside the list (an older "home" address, say) stays selectable. */
+function typeSelect(name: string, types: string[], current: string, disabled = false): string {
+  const all = types.includes(current) ? types : [...types, current];
+  return `<select ${name ? `name="${name}"` : ""} ${disabled ? "disabled" : ""} aria-label="Type">${all.map((t) => `<option value="${escapeHtml(t)}" ${t === current ? "selected" : ""}>${escapeHtml(t.charAt(0).toUpperCase() + t.slice(1))}</option>`).join("")}</select>`;
+}
 
 /** One editable address row (parallel email_addr/email_type/email_primary arrays); blank addresses are dropped on read. Read-only when emails are mastered. */
 function userEmailRowHtml(e?: { email: string; type: string; is_primary: number }, readonly = false): string {
   if (readonly) {
     return `<div class="email-row">
       <input type="email" value="${escapeHtml(e?.email ?? "")}" disabled />
-      <input type="text" value="${escapeHtml(e?.type ?? "")}" disabled />
-      <label><input type="checkbox" ${e?.is_primary ? "checked" : ""} disabled style="width:auto; margin:0;" /> Primary</label>
+      ${typeSelect("", EMAIL_TYPES, e?.type || "work", true)}
+      <label><input type="radio" ${e?.is_primary ? "checked" : ""} disabled /></label>
       <span></span>
     </div>`;
   }
   return `<div class="email-row">
     <input type="email" name="email_addr" value="${escapeHtml(e?.email ?? "")}" placeholder="name@example.com" />
-    <input type="text" name="email_type" value="${escapeHtml(e?.type ?? "work")}" placeholder="type" list="email-type-options" />
-    <label><input type="hidden" name="email_primary" value="${e?.is_primary ? 1 : 0}" /><input type="checkbox" ${e?.is_primary ? "checked" : ""} data-mirror-prev style="width:auto; margin:0;" /> Primary</label>
+    ${typeSelect("email_type", EMAIL_TYPES, e?.type || "work")}
+    <label title="Primary address"><input type="hidden" name="email_primary" value="${e?.is_primary ? 1 : 0}" data-primary-flag /><input type="radio" name="email_primary_pick" ${e?.is_primary ? "checked" : ""} data-primary-radio aria-label="Primary" /></label>
     ${iconButton("trash", "Remove address", { danger: true, type: "button", attrs: 'data-remove-closest=".email-row"' })}
+  </div>`;
+}
+
+/** One phone row: country code, national number (formatted for that country), type. Stored as +E.164 (lib/phone-countries.ts). */
+function userPhoneRowHtml(p?: { phone: string; type: string }, readonly = false): string {
+  const { code, national } = p ? splitPhone(p.phone) : { code: PHONE_COUNTRIES[0]!.code, national: "" };
+  const country = PHONE_COUNTRIES.find((c) => c.code === code);
+  const dis = readonly ? "disabled" : "";
+  return `<div class="phone-row">
+    <select ${readonly ? "" : 'name="phone_cc"'} data-phone-cc aria-label="Country" ${dis}>
+      ${PHONE_COUNTRIES.map((c) => `<option value="${c.code}" ${c.mask ? `data-mask="${escapeHtml(c.mask)}"` : ""} ${c.code === code ? "selected" : ""}>${escapeHtml(c.label)} (+${c.code})</option>`).join("")}
+      <option value="" ${code === "" ? "selected" : ""}>Other - type the full +number</option>
+    </select>
+    <input type="tel" ${readonly ? "" : 'name="phone_number"'} data-phone-number value="${escapeHtml(country ? applyPhoneMask(national, country.mask) : national)}" placeholder="${escapeHtml(country?.mask ? country.mask.replace(/#/g, "0") : country ? "Number" : "+15551234567")}" autocomplete="off" ${dis} />
+    ${typeSelect(readonly ? "" : "phone_type", PHONE_TYPES, p?.type || "mobile", readonly)}
+    ${readonly ? "<span></span>" : iconButton("trash", "Remove number", { danger: true, type: "button", attrs: 'data-remove-closest=".phone-row"' })}
   </div>`;
 }
 
@@ -1997,7 +2513,13 @@ admin.post("/admin/users/:id", async (c) => {
   const cur = await c.env.DB.prepare("SELECT upn, username FROM users WHERE id = ?").bind(id).first<{ upn: string; username: string }>();
   const curParts = cur ? splitUpn(cur.upn) : { username: "", domain: "" };
   const curKind = cur ? (parseIdentifier(cur.upn)?.kind ?? "upn") : "upn";
-  const phones = body.phones !== undefined ? String(body.phones).split(/\r?\n/).map((v) => ({ value: v.trim() })).filter((p) => p.value) : undefined;
+  // phones_form marks a form that carries the phone rows: no rows then means
+  // "remove them all". A mastered list is read-only and is left alone.
+  const ccs = list(body.phone_cc), numbers = list(body.phone_number), phoneTypes = list(body.phone_type);
+  const phones =
+    body.phones_form === undefined || (await masteredFieldsFor(c.env, await getUserById(c.env, id))).includes("phones")
+      ? undefined
+      : numbers.map((n, i) => ({ value: joinPhone(ccs[i] ?? "", n), type: PHONE_TYPES.includes(phoneTypes[i] ?? "") ? phoneTypes[i] : "mobile" })).filter((ph) => ph.value);
   // The form carries every value of the chosen schema (same-named values were
   // carried into it), so this is a full replace - PATCH /api/v1/users merges
   // into the current values and calls the same function.
@@ -2007,13 +2529,14 @@ admin.post("/admin/users/:id", async (c) => {
     identifier: postedIdentifier({ ...body, username: body.username ?? curParts.username, domain: body.domain ?? curParts.domain }, curKind),
     givenName: String(body.given_name ?? ""),
     familyName: String(body.family_name ?? ""),
+    displayName: body.display_name !== undefined ? String(body.display_name) : undefined,
     schemaId: Number(body.schema_id) || undefined,
     attributes: Object.fromEntries(Object.entries(body).filter(([k]) => k.startsWith("attr_")).map(([k, v]) => [k.slice(5), String(v ?? "")])),
     groupIds: postedGroupIds,
     emails,
     phones,
   });
-  return c.redirect(`/admin/users/${id}?saved=1`, 302);
+  return c.redirect(`/admin/users/${id}?saved=1${body._tab === "groups" ? "#groups" : ""}`, 302);
 });
 
 /** Invitation (activates on acceptance) or reset link, by email. Back to the user page with what happened. */
@@ -2031,7 +2554,7 @@ admin.post("/admin/users/:id/send-reset", (c) => emailUserLink(c, "reset"));
 admin.post("/admin/users/:id/reset-mfa", async (c) => {
   const id = Number(c.req.param("id"));
   await resetUserMfa(consoleCtx(c), id);
-  return c.redirect(`/admin/users/${id}`, 302);
+  return c.redirect(`/admin/users/${id}?saved=1#security`, 302);
 });
 
 
@@ -2254,6 +2777,8 @@ const IDENTITY_RULE_ATTRIBUTES: { name: string; label: string }[] = [
 ];
 
 interface RuleBuilderData {
+  /** Every attribute a rule can test, across all user schemas (identity attributes first). */
+  attributes: { name: string; label: string }[];
   schemas: { name: string; attributes: { name: string; label: string }[] }[];
   /** Distinct values already in the directory per attribute - offered as suggestions so "full_time" isn't typed as "Full-time". */
   values: Record<string, string[]>;
@@ -2285,23 +2810,24 @@ async function ruleBuilderData(env: Env): Promise<RuleBuilderData> {
   }
 
   const richest = [...schemas].sort((a, b) => b.attributes.length - a.attributes.length)[0];
-  return { schemas, values, defaultSchema: richest?.name ?? "" };
+  const attributes: RuleBuilderData["attributes"] = [];
+  for (const a of schemas.flatMap((sc) => sc.attributes)) if (!attributes.some((x) => x.name === a.name)) attributes.push(a);
+  return { attributes, schemas, values, defaultSchema: richest?.name ?? "" };
 }
 
 function ruleRowHtml(data: RuleBuilderData, cond?: RuleTerm): string {
   const isExpr = cond !== undefined && "expr" in cond;
-  const schemaName = !isExpr ? cond?.schema ?? data.schemas.find((s) => s.attributes.some((a) => a.name === cond?.field))?.name ?? data.defaultSchema : data.defaultSchema;
-  const attrs = data.schemas.find((s) => s.name === schemaName)?.attributes ?? [];
   const field = !isExpr ? cond?.field ?? "" : "";
+  // A rule saved on an attribute no schema defines any more still shows it.
+  const attrs = field && !data.attributes.some((a) => a.name === field) ? [...data.attributes, { name: field, label: field }] : data.attributes;
   return `<div class="rule-row${isExpr ? " rule-expr" : ""}">
-    <div class="rule-schema">${searchSelect("rule_schema", data.schemas.map((s) => ({ value: s.name, label: s.name })), schemaName, "Schema")}</div>
-    <div class="rule-attr">${searchSelect("rule_field", attrs.map((a) => ({ value: a.name, label: `${a.label} (${a.name})` })), field, "Attribute")}</div>
+    <div class="rule-attr">${searchSelect("rule_field", attrs.map((a) => ({ value: a.name, label: `${a.label} (${a.name})` })), field, isExpr ? "Insert attribute" : "Attribute")}</div>
     <select name="rule_op">
       <option value="eq" ${!isExpr && cond?.op !== "ne" ? "selected" : ""}>=</option>
       <option value="ne" ${!isExpr && cond?.op === "ne" ? "selected" : ""}>!=</option>
       <option value="expr" ${isExpr ? "selected" : ""}>expr</option>
     </select>
-    <input type="text" name="rule_value" class="rule-value" value="${escapeHtml(isExpr ? cond.expr : cond?.value ?? "")}" placeholder='Value, or expression: startsWith(department, "eng")' ${field ? `list="rv-${escapeHtml(field)}"` : ""} autocomplete="off" />
+    <input type="text" name="rule_value" class="rule-value" value="${escapeHtml(isExpr ? cond.expr : cond?.value ?? "")}" placeholder='${isExpr ? 'startsWith(department, "eng")' : "Value"}' ${field ? `list="rv-${escapeHtml(field)}"` : ""} autocomplete="off" />
     ${iconButton("trash", "Remove condition", { danger: true, type: "button", attrs: 'data-remove-closest=".rule-row"' })}
   </div>`;
 }
@@ -2322,29 +2848,40 @@ const GROUP_FORM_SCRIPT = `
     var row = e.target.closest(".rule-row");
     if (!row) return;
     var valueInput = row.querySelector("input[name=rule_value]");
-    if (e.target.name === "rule_schema") {
-      var ss = row.querySelector(".rule-attr .searchselect");
-      var menu = ss.querySelector(".ss-menu");
-      menu.querySelectorAll(".ss-item").forEach(function (i) { i.remove(); });
-      attrsFor(e.target.value).forEach(function (a) {
-        var b = document.createElement("button");
-        b.type = "button"; b.className = "ss-item";
-        b.dataset.value = a.name; b.dataset.label = a.label + " (" + a.name + ")";
-        b.textContent = b.dataset.label;
-        menu.appendChild(b);
-      });
-      ss.querySelector("input[type=hidden]").value = "";
-      ss.querySelector(".ss-label").textContent = "Attribute";
-      valueInput.removeAttribute("list");
+    var op = row.querySelector("select[name=rule_op]");
+    var label = row.querySelector(".rule-attr .ss-label");
+    if (e.target.name === "rule_field") {
+      if (op.value === "expr") {
+        // In an expression the picker is a helper: it drops the attribute's
+        // name in at the cursor and goes back to "Insert attribute".
+        if (e.target.value) {
+          var at = valueInput.selectionStart == null ? valueInput.value.length : valueInput.selectionStart;
+          valueInput.value = valueInput.value.slice(0, at) + e.target.value + valueInput.value.slice(valueInput.selectionEnd == null ? at : valueInput.selectionEnd);
+          e.target.value = "";
+          if (label) label.textContent = "Insert attribute";
+          valueInput.focus();
+        }
+      } else {
+        valueInput.setAttribute("list", "rv-" + e.target.value);
+      }
     }
-    if (e.target.name === "rule_field") valueInput.setAttribute("list", "rv-" + e.target.value);
-    if (e.target.name === "rule_op") row.classList.toggle("rule-expr", e.target.value === "expr");
-  });
-  document.querySelectorAll(".rule-row select[name=rule_op]").forEach(function (sel) {
-    sel.closest(".rule-row").classList.toggle("rule-expr", sel.value === "expr");
+    if (e.target.name === "rule_op") {
+      var expr = e.target.value === "expr";
+      row.classList.toggle("rule-expr", expr);
+      valueInput.placeholder = expr ? 'startsWith(department, "eng")' : "Value";
+      var hidden = row.querySelector(".rule-attr input[type=hidden]");
+      if (expr) { valueInput.removeAttribute("list"); if (hidden) hidden.value = ""; if (label) label.textContent = "Insert attribute"; }
+      else if (label && hidden && !hidden.value) label.textContent = "Attribute";
+    }
   });
 })();
 `;
+
+/** The type shown for a group: Built-in (shipped, cannot be deleted), Dynamic or Static. */
+function groupTypeBadge(g: Pick<GroupRow, "builtin" | "system">, rule: ReturnType<typeof parseRule>): string {
+  if (g.builtin || g.system) return '<span class="badge badge-neutral" title="Shipped with the product - it cannot be deleted">Built-in</span>';
+  return rule ? `<span class="badge badge-admin" title="${escapeHtml(ruleDescription(rule))}">Dynamic</span>` : '<span class="pill">Static</span>';
+}
 
 /** The new/edit group form: identity, membership type, rule builder or static members, group-schema attributes. */
 async function groupFormHtml(c: { env: Env }, group: GroupRow | null, requestedSchemaId: number): Promise<string> {
@@ -2364,12 +2901,13 @@ async function groupFormHtml(c: { env: Env }, group: GroupRow | null, requestedS
 
 
   return `
-    <form method="POST" action="${group ? `/admin/groups/${group.id}` : "/admin/groups"}">
+    <form method="POST" action="${group ? `/admin/groups/${group.id}` : "/admin/groups"}"${group ? ' id="group-form" data-dirty-guard' : ""}>
+      ${group ? '<input type="hidden" name="_tab" value="details" data-tab-current /><div data-tab-panel="details">' : ""}
       ${cardSection(`
         <div class="field-row">
           <div>
-            <label for="name">Name</label>
-            <input type="text" id="name" name="name" value="${escapeHtml(group?.name ?? "")}" required />
+            <label for="name">Name${group && isSourceOwned(group) ? ' <span class="muted" style="font-weight:400;">(from its SCIM source)</span>' : ""}</label>
+            ${group && isSourceOwned(group) ? `<input type="hidden" name="name" value="${escapeHtml(group.name)}" /><input type="text" id="name" value="${escapeHtml(group.name)}" disabled />` : `<input type="text" id="name" name="name" value="${escapeHtml(group?.name ?? "")}" required />`}
           </div>
           <div>
             <label for="description">Description</label>
@@ -2391,9 +2929,10 @@ async function groupFormHtml(c: { env: Env }, group: GroupRow | null, requestedS
             : `<input type="hidden" name="schema_id" value="${schema?.id ?? ""}" />`
         }
       `)}
+      ${group ? '</div><div data-tab-panel="membership">' : ""}
 
       ${cardSection(`
-        <h2>Membership</h2>
+        <h2>${group ? "Membership settings" : "Membership"}</h2>
         ${
           isSuperAdmins
             ? `<input type="hidden" name="membership" value="static" /><p class="muted">Super Admins controls access to this console, so its membership is always assigned by hand.</p>`
@@ -2406,7 +2945,7 @@ async function groupFormHtml(c: { env: Env }, group: GroupRow | null, requestedS
               : isDynamic
                 ? `<input type="hidden" name="membership" value="dynamic" />
                    <p class="muted" style="margin-top:0;"><strong>Dynamic</strong> - members match rules.</p>`
-                : `<input type="hidden" name="membership" value="static" /><p class="muted" style="margin-top:0;"><strong>Static</strong> - members are assigned.</p>`
+                : `<input type="hidden" name="membership" value="static" /><p class="muted" style="margin-top:0;">${group.builtin && !group.system ? "<strong>Built-in</strong> - members are assigned like a static group; it cannot be deleted." : "<strong>Static</strong> - members are assigned."}</p>`
         }
 
         <div id="dynamic-section" style="${isDynamic ? "" : "display:none;"}">
@@ -2415,6 +2954,7 @@ async function groupFormHtml(c: { env: Env }, group: GroupRow | null, requestedS
             ${(rule?.all.length ? rule.all : [undefined]).map((cond) => ruleRowHtml(data, cond)).join("")}
           </div>
           <button type="button" class="secondary" data-append-template="rule-row-template" data-append-to="rule-rows">+ Add condition</button>
+          <p class="muted" style="margin:10px 0 0;"><strong>=</strong> and <strong>!=</strong> compare one attribute with a value. <strong>expr</strong> is a condition written in the expression language, such as <code>startsWith(department, "eng")</code> or <code>ge(hire_date, "2024-01-01")</code>; pick an attribute to drop its name into the expression. <a href="/docs/mappings#dynamic-groups" target="_blank" rel="noopener">Language and examples</a>.</p>
           <template id="rule-row-template">${ruleRowHtml(data)}</template>
           ${Object.entries(data.values)
             .map(([name, vals]) => `<datalist id="rv-${escapeHtml(name)}">${vals.map((v) => `<option value="${escapeHtml(v)}"></option>`).join("")}</datalist>`)
@@ -2441,11 +2981,13 @@ async function groupFormHtml(c: { env: Env }, group: GroupRow | null, requestedS
         ${group?.system ? "" : `
         <label style="display:flex; align-items:flex-start; gap:8px; font-weight:500; margin-top:14px;">
           <input type="checkbox" name="cf_list_sync" value="1" ${group?.cf_list_sync ? "checked" : ""} style="width:auto; margin:3px 0 0;" />
-          <span>Sync member emails to a Cloudflare One list<br/><span class="muted" style="font-weight:400;">Kept in step by the scheduled sync while the Cloudflare One connection under Integrations is configured; usable in Gateway and Access policies.</span></span>
+          <span>Sync member emails to a Cloudflare One list<br/><span class="muted" style="font-weight:400;">Kept in step by the scheduled sync while the Cloudflare connection under Integrations is configured; usable in Gateway and Access policies.</span></span>
         </label>`}
       `)}
 
-      <div class="form-actions end" style="margin-bottom:18px;">
+      ${group ? "</div>" : ""}
+
+      <div class="${group ? "sticky-actions" : "form-actions end"}"${group ? ' data-tab-panel="details membership"' : ' style="margin-bottom:18px;"'}>
         ${
           group && isDynamic
             ? `<button class="secondary" type="submit" formaction="/admin/groups/${group.id}/freeze" formnovalidate
@@ -2453,12 +2995,13 @@ async function groupFormHtml(c: { env: Env }, group: GroupRow | null, requestedS
             : ""
         }
         ${
-          group
+          group && !group.builtin && !group.system
             ? `<button class="danger" type="submit" formaction="/admin/groups/${group.id}/delete" formnovalidate
                 ${confirmAttrs(`Members lose this group, and anything mapping to it - SCIM pushes, Access policies - stops matching.`, { title: `Delete the group "${group.name}"?`, action: "Delete group", danger: true })}>Delete group</button>`
             : ""
         }
-        ${cancelLink("/admin/groups")}
+        ${group ? '<span class="muted" data-dirty-note hidden>Unsaved changes</span><span class="spacer"></span>' : ""}
+        ${cancelLink(group ? `/admin/groups/${group.id}` : "/admin/groups")}
         <button class="primary" type="submit">${group ? "Save" : "Create group"}</button>
       </div>
     </form>
@@ -2504,10 +3047,20 @@ admin.get("/admin/groups", async (c) => {
   const like = `%${search}%`;
   const roleMap = await groupRolesMap(c.env);
 
+  const groupSourceFilter = c.req.query("source") ?? "";
+  const groupSources = await listScimSources(c.env);
+  const groupSourceNames = new Map(groupSources.map((x) => [x.id, x.name]));
   const conditions = ["(name LIKE ? OR description LIKE ?)"];
   const params: (string | number)[] = [like, like];
+  if (groupSourceFilter === "local") conditions.push("(source_feed_id IS NULL OR source_detached = 1)");
+  else if (groupSourceFilter === "scim") conditions.push("source_feed_id IS NOT NULL AND source_detached = 0");
+  else if (Number(groupSourceFilter)) {
+    conditions.push("source_feed_id = ? AND source_detached = 0");
+    params.push(Number(groupSourceFilter));
+  }
   if (typeFilter === "dynamic") conditions.push("rule != ''");
-  if (typeFilter === "static") conditions.push("rule = ''");
+  if (typeFilter === "static") conditions.push("rule = '' AND builtin = 0");
+  if (typeFilter === "builtin") conditions.push("builtin = 1");
   if (rolesOnly) {
     const ids = [...roleMap.keys()];
     conditions.push(ids.length ? `id IN (${ids.map(() => "?").join(",")})` : "0");
@@ -2547,7 +3100,10 @@ admin.get("/admin/groups", async (c) => {
           <div class="list-toolbar-filters">
             <input type="text" name="search" placeholder="Search groups" value="${escapeHtml(search)}" />
             <select name="type" data-autosubmit style="width:auto; display:inline-block; margin-bottom:0;">
-              ${[["", "All types"], ["static", "Static"], ["dynamic", "Dynamic"]].map(([v, l]) => `<option value="${v}" ${v === typeFilter ? "selected" : ""}>${l}</option>`).join("")}
+              ${[["", "All types"], ["static", "Static"], ["dynamic", "Dynamic"], ["builtin", "Built-in"]].map(([v, l]) => `<option value="${v}" ${v === typeFilter ? "selected" : ""}>${l}</option>`).join("")}
+            </select>
+            <select name="source" data-autosubmit style="width:auto; display:inline-block; margin-bottom:0;">
+              ${[["", "All sources"], ["local", "Local"], ["scim", "SCIM (any source)"], ...groupSources.map((x) => [String(x.id), `SCIM: ${x.name}`])].map(([v, l]) => `<option value="${v}" ${v === groupSourceFilter ? "selected" : ""}>${escapeHtml(l!)}</option>`).join("")}
             </select>
             <label class="switch" style="white-space:nowrap;" title="Only groups that grant an administrator role"><input type="checkbox" name="roles" value="1" ${rolesOnly ? "checked" : ""} data-autosubmit /><span class="track"></span><span>With roles</span></label>
             <input type="hidden" name="page" value="1" />
@@ -2560,7 +3116,7 @@ admin.get("/admin/groups", async (c) => {
         </form>
       `)}
       ${cardSection(`
-        <div class="bulk-bar" id="bulk-bar" style="display:none;">
+        <div class="bulk-bar" id="bulk-bar">
           <form method="POST" action="/admin/groups/bulk" class="bulk-bar-row">
             <div id="bulk-ids"></div>
             <span class="bulk-bar-count"><strong><span id="bulk-count">0</span></strong> selected</span>
@@ -2569,15 +3125,16 @@ admin.get("/admin/groups", async (c) => {
               <option value="requestable_on">Allow membership requests</option>
               <option value="requestable_off">Stop membership requests</option>
               <option value="add_members">Add people to the selected groups</option>
+              <option value="delete" data-danger="Every selected group is deleted, on this page and any other. Members lose the group, and anything mapping to it - SCIM pushes, Access policies - stops matching. This cannot be undone." data-danger-title="Delete the selected groups?">Delete</option>
             </select>
             <span id="bulk-people" style="display:none; flex:1; min-width:220px;">${remoteMultiSelect("user_ids", "/admin/users/lookup", [], "People to add...")}</span>
             <button class="secondary" type="submit" id="bulk-apply" disabled style="margin:0;">Apply</button>
-            <a href="#" id="bulk-clear" class="cancel" style="margin-left:auto;">Clear</a>
+            <button class="secondary" type="button" id="bulk-clear" style="margin:0;">Clear</button>
           </form>
           <p class="muted" style="margin:6px 0 0; font-size:12px;">Selection survives paging and filtering. Only static groups can be selected.</p>
         </div>
         <table>
-          <thead><tr><th style="width:28px;"><input type="checkbox" id="gsel-all" style="width:auto; margin:0;" title="Select all on this page" /></th><th>Name</th><th>Type</th><th>Role</th><th>Description</th><th>Members</th></tr></thead>
+          <thead><tr><th style="width:28px;"><input type="checkbox" id="gsel-all" style="width:auto; margin:0;" title="Select all on this page" /></th><th>Name</th><th>Type</th><th>Role</th><th>Description</th><th>Members</th><th>Source</th><th style="width:72px;"></th></tr></thead>
           <tbody>
             ${groups
               .map((g) => {
@@ -2585,17 +3142,25 @@ admin.get("/admin/groups", async (c) => {
                 const roles = roleMap.get(g.id) ?? [];
                 return `<tr>
                   <td>${rule ? "" : `<input type="checkbox" data-gsel value="${g.id}" style="width:auto; margin:0;" />`}</td>
-                  <td><a href="/admin/groups/${g.id}">${escapeHtml(g.name)}</a>${!rule && g.requestable ? ' <span class="pill" title="People can ask to join on My account">Requestable</span>' : ""}</td>
-                  <td>${rule ? `<span class="badge badge-admin" title="${escapeHtml(ruleDescription(rule))}">Dynamic</span>` : '<span class="pill">Static</span>'}</td>
+                  <td style="white-space:nowrap;"><a href="/admin/groups/${g.id}">${escapeHtml(g.name)}</a>${!rule && g.requestable ? ' <span class="pill" title="People can ask to join on My account">Requestable</span>' : ""}</td>
+                  <td>${groupTypeBadge(g, rule)}</td>
                   <td>${roles.length ? roles.map((r) => `<span class="badge badge-admin" title="${escapeHtml(r.description)}">${escapeHtml(r.name)}</span>`).join(" ") : '<span class="muted">-</span>'}</td>
                   <td>${escapeHtml(g.description ?? "")}</td>
                   <td>${countFor(g)}</td>
+                  <td>${g.source_feed_id !== null && !g.source_detached ? `<span title="Pushed by a SCIM source, which owns its name and the members it placed">${escapeHtml(groupSourceNames.get(g.source_feed_id) ?? "SCIM")}</span>` : '<span class="muted">Local</span>'}</td>
+                  <td>${rowActions(
+                    iconLink(`/admin/groups/${g.id}`, "edit", `Edit ${g.name}`),
+                    g.builtin || g.system || (g.source_feed_id !== null && !g.source_detached)
+                      ? '<span class="icon-btn" aria-hidden="true" style="visibility:hidden;"></span>'
+                      : `<form method="POST" action="/admin/groups/${g.id}/delete"
+                          ${confirmAttrs(`Members lose this group, and anything mapping to it - SCIM pushes, Access policies - stops matching.`, { title: `Delete the group "${g.name}"?`, action: "Delete group", danger: true })}>${iconButton("trash", `Delete ${g.name}`, { danger: true })}</form>`
+                  )}</td>
                 </tr>`;
               })
               .join("")}
           </tbody>
         </table>
-        ${paginationControls("/admin/groups", page, totalPages, { search, type: typeFilter, roles: rolesOnly ? "1" : "", pageSize })}
+        ${paginationControls("/admin/groups", page, totalPages, { search, type: typeFilter, source: groupSourceFilter, roles: rolesOnly ? "1" : "", pageSize })}
       `)}
       ${scriptTag(GROUP_SELECT_SCRIPT)}
       `,
@@ -2614,7 +3179,10 @@ const GROUP_SELECT_SCRIPT = `
   var KEY = "fi-group-sel";
   var sel;
   try { sel = new Set(JSON.parse(sessionStorage.getItem(KEY) || "[]")); } catch (e) { sel = new Set(); }
-  var bar = document.getElementById("bulk-bar");
+  // Back from applying an action: the selection has been dealt with (and may name things just deleted).
+  if (new URLSearchParams(location.search).has("notice")) sel.clear();
+  var action = document.getElementById("bulk-action");
+  var apply = document.getElementById("bulk-apply");
   var idsEl = document.getElementById("bulk-ids");
   var countEl = document.getElementById("bulk-count");
   var allBox = document.getElementById("gsel-all");
@@ -2630,7 +3198,8 @@ const GROUP_SELECT_SCRIPT = `
     if (idsEl) idsEl.replaceChildren.apply(idsEl, Array.from(sel).map(function (id) {
       var i = document.createElement("input"); i.type = "hidden"; i.name = "group_ids"; i.value = String(id); return i;
     }));
-    if (bar) bar.style.display = sel.size ? "" : "none";
+    // The bar is always there; Apply waits for an action and at least one selection.
+    if (apply) apply.disabled = !(action && action.value) || !sel.size;
   }
   document.querySelectorAll("input[data-gsel]").forEach(function (b) {
     b.addEventListener("change", function () { if (b.checked) sel.add(Number(b.value)); else sel.delete(Number(b.value)); render(); });
@@ -2639,19 +3208,41 @@ const GROUP_SELECT_SCRIPT = `
     pageIds().forEach(function (id) { if (allBox.checked) sel.add(id); else sel.delete(id); });
     render();
   });
+  // Drop remembered ids that no longer exist (deleted since they were ticked).
+  if (sel.size) fetch("/admin/groups/selection?ids=" + Array.from(sel).slice(0, 500).join(","), { credentials: "same-origin" })
+    .then(function (r) { return r.ok ? r.json() : null; })
+    .then(function (d) {
+      if (!d || !Array.isArray(d.ids)) return;
+      var live = new Set(d.ids);
+      Array.from(sel).forEach(function (id) { if (!live.has(id)) sel.delete(id); });
+      render();
+    })
+    .catch(function () {});
   var clear = document.getElementById("bulk-clear");
   if (clear) clear.addEventListener("click", function (e) { e.preventDefault(); sel.clear(); render(); });
   // The action picker reveals the people field only when it needs it.
-  var action = document.getElementById("bulk-action");
   var people = document.getElementById("bulk-people");
-  var apply = document.getElementById("bulk-apply");
+  // A destructive option (data-danger) brings its own confirmation; the others keep the form's.
+  var form = action && action.form;
+  var keys = ["confirm", "confirmTitle", "confirmAction", "confirmStyle"];
+  var base = {};
+  if (form) keys.forEach(function (k) { base[k] = form.dataset[k]; });
   if (action) action.addEventListener("change", function () {
     if (people) people.style.display = action.value === "add_members" ? "" : "none";
-    if (apply) apply.disabled = !action.value;
+    if (apply) apply.disabled = !action.value || !sel.size;
+    var opt = action.selectedOptions && action.selectedOptions[0];
+    var danger = opt && opt.dataset.danger;
+    var next = danger ? { confirm: danger, confirmTitle: opt.dataset.dangerTitle, confirmAction: "Delete", confirmStyle: "danger" } : base;
+    keys.forEach(function (k) { if (next[k] === undefined) delete form.dataset[k]; else form.dataset[k] = next[k]; });
   });
   render();
 })();
 `;
+
+/** The same selection behaviour for the users list (its own storage key, checkboxes and field name). */
+const USER_SELECT_SCRIPT = GROUP_SELECT_SCRIPT.replace("fi-group-sel", "fi-user-sel").replaceAll("data-gsel", "data-usel").replace("gsel-all", "usel-all").replace('"group_ids"', '"user_ids"').replace("/admin/groups/selection", "/admin/users/selection");
+
+admin.get("/admin/groups/selection", async (c) => c.json({ ids: await existingIds(c.env, "groups", c.req.query("ids")) }));
 
 admin.get("/admin/groups/new", async (c) => {
   return c.html(
@@ -2683,30 +3274,34 @@ const MEMBERS_PER_PAGE = 30;
  */
 async function groupMembersPanel(env: Env, group: GroupRow, search: string, page: number): Promise<string> {
   const rule = parseRule(group.rule);
+  // On a group a source owns, the members it placed are the source's to remove.
+  const owned = isSourceOwned(group);
+  const sourceName = owned && group.source_feed_id ? ((await getScimSource(env, group.source_feed_id))?.name ?? "its source") : "";
   const needle = search.trim().toLowerCase();
   const { total, rows } = await groupMembers(env, group, search, MEMBERS_PER_PAGE, (page - 1) * MEMBERS_PER_PAGE);
   const pages = Math.max(1, Math.ceil(total / MEMBERS_PER_PAGE));
   const base = `/admin/groups/${group.id}?${search ? `msearch=${encodeURIComponent(search)}&` : ""}mpage=`;
+  const tab = "#membership";
   return cardSection(`
     <div class="card-head">
       <h2>Members <span class="muted" style="font-weight:500;">(${total}${needle ? " matching" : ""})</span></h2>
-      ${group.system ? '<p class="muted" style="margin:0;">A system group - its membership is maintained automatically (see Integrations &rarr; Cloudflare One).</p>' : ""}
-      <form method="GET" action="/admin/groups/${group.id}" class="inline-field" style="margin:0;">
+      ${group.system ? '<p class="muted" style="margin:0;">A system group - its membership is maintained automatically (see Integrations &rarr; Cloudflare).</p>' : ""}
+      <form method="GET" action="/admin/groups/${group.id}${tab}" class="inline-field" style="margin:0;">
         <input type="search" name="msearch" value="${escapeHtml(search)}" placeholder="Find a person by name or UPN" style="margin:0; width:280px;" />
         <button class="secondary" type="submit">Search</button>
-        ${search ? `<a href="/admin/groups/${group.id}">Clear</a>` : ""}
+        ${search ? `<a href="/admin/groups/${group.id}${tab}">Clear</a>` : ""}
       </form>
     </div>
     ${
       rows.length
         ? `<table><thead><tr><th>Name</th><th>UPN</th><th>Status</th>${rule || group.system ? "" : "<th></th>"}</tr></thead><tbody>
-            ${rows.map((u) => `<tr><td><a href="/admin/users/${u.id}">${escapeHtml(u.display_name)}</a></td><td>${escapeHtml(u.upn)}</td><td><span class="badge badge-${escapeHtml(u.status)}">${escapeHtml(u.status)}</span></td>${
-              rule || group.system ? "" : `<td style="text-align:right;"><form method="POST" action="/admin/groups/${group.id}/members/${u.id}/remove" style="margin:0;">${iconButton("trash", "Remove", { danger: true })}</form></td>`
+            ${rows.map((u) => `<tr><td><a href="/admin/users/${u.id}">${escapeHtml(u.display_name)}</a></td><td>${escapeHtml(u.upn)}</td><td><span class="badge badge-${escapeHtml(u.status)}">${u.status === "active" ? "Active" : "Disabled"}</span></td>${
+              rule || group.system ? "" : owned && u.by_source ? `<td style="text-align:right;"><span class="badge badge-neutral" title="Placed by ${escapeHtml(sourceName)}; remove them there">From ${escapeHtml(sourceName)}</span></td>` : `<td style="text-align:right;"><form method="POST" action="/admin/groups/${group.id}/members/${u.id}/remove" style="margin:0;">${iconButton("trash", "Remove", { danger: true })}</form></td>`
             }</tr>`).join("")}
           </tbody></table>
           ${pages > 1 ? `<div class="row" style="justify-content:space-between; margin-top:12px;">
             <span class="muted">Page ${page} of ${pages}</span>
-            <span>${page > 1 ? `<a href="${base}${page - 1}">&larr; Previous</a>` : ""}${page > 1 && page < pages ? " &middot; " : ""}${page < pages ? `<a href="${base}${page + 1}">Next &rarr;</a>` : ""}</span>
+            <span>${page > 1 ? `<a href="${base}${page - 1}${tab}">&larr; Previous</a>` : ""}${page > 1 && page < pages ? " &middot; " : ""}${page < pages ? `<a href="${base}${page + 1}${tab}">Next &rarr;</a>` : ""}</span>
           </div>` : ""}`
         : `<p class="muted">${needle ? `Nobody in this group matches "${escapeHtml(search)}".` : rule ? "Nobody matches these rules yet." : "No members yet."}</p>`
     }
@@ -2739,10 +3334,16 @@ async function groupManagersPanel(env: Env, group: GroupRow): Promise<string> {
   `);
 }
 
+admin.post("/admin/groups/:id/source", async (c) => {
+  const id = Number(c.req.param("id"));
+  await setGroupSourceDetached(consoleCtx(c), id, String((await c.req.parseBody()).detach ?? "") === "1");
+  return c.redirect(`/admin/groups/${id}?saved=1`, 302);
+});
+
 admin.post("/admin/groups/:id/members/:uid/remove", async (c) => {
   const id = Number(c.req.param("id"));
   await removeGroupMember(consoleCtx(c), id, Number(c.req.param("uid")));
-  return c.redirect(`/admin/groups/${id}?saved=1`, 302);
+  return c.redirect(`/admin/groups/${id}?saved=1#membership`, 302);
 });
 
 admin.post("/admin/groups/:id/freeze", async (c) => {
@@ -2781,15 +3382,58 @@ admin.get("/admin/groups/:id", async (c) => {
   const rule = parseRule(group.rule);
   const msearch = (c.req.query("msearch") ?? "").slice(0, 100);
   const mpage = Math.min(100_000, Math.max(1, Math.floor(Number(c.req.query("mpage")) || 1)));
+  const groupSource = group.source_feed_id ? await getScimSource(c.env, group.source_feed_id) : null;
+  // Log tab.
+  const base = `/admin/groups/${id}`;
+  const lq = (c.req.query("lq") ?? "").trim().slice(0, 100);
+  const lpage = pageParam(c.req.query("lpage"));
+  const { rows: events, total: evTotal } = await groupEvents(c.env, group, { q: lq, limit: LOG_PAGE_SIZE, offset: (lpage - 1) * LOG_PAGE_SIZE });
+  const lpages = Math.max(1, Math.ceil(evTotal / LOG_PAGE_SIZE));
 
   return c.html(
     layout(
       c,
       group.name,
-      `${c.req.query("saved") ? successBanner("Saved.") : ""}${c.req.query("error") ? `<p class="error">${escapeHtml(c.req.query("error")!)}</p>` : ""}${await groupFormHtml(c, group, Number(c.req.query("schema")))}${await groupMembersPanel(c.env, group, msearch, mpage)}${rule || group.system ? "" : await groupManagersPanel(c.env, group)}`,
+      `${c.req.query("saved") ? successBanner("Saved.") : ""}${c.req.query("error") ? `<p class="error">${escapeHtml(c.req.query("error")!)}</p>` : ""}
+      <div class="tabs" data-tabs role="tablist">
+        <button type="button" role="tab" data-tab="details">Details</button>
+        <button type="button" role="tab" data-tab="membership">Membership</button>
+        <button type="button" role="tab" data-tab="log">Log</button>
+      </div>
+      ${
+        groupSource
+          ? `<div class="notice-warn" style="display:flex; justify-content:space-between; align-items:center; gap:16px; margin-bottom:14px;">
+              <div>${
+                isSourceOwned(group)
+                  ? `<strong>Pushed by ${escapeHtml(groupSource.name)}</strong> over SCIM. Its name, and the members ${escapeHtml(groupSource.name)} placed, are read-only here. You can add other people, and remove the ones you added.`
+                  : `<strong>Detached from ${escapeHtml(groupSource.name)}.</strong> This is a local group now: its name and every member are editable here, and updates ${escapeHtml(groupSource.name)} sends for it are refused.`
+              }</div>
+              <form method="POST" action="/admin/groups/${id}/source" style="margin:0; flex-shrink:0;" ${confirmAttrs(isSourceOwned(group) ? `"${group.name}" becomes a local group: its name and every member are editable here, and updates from ${groupSource.name} for it are refused until you attach it again.` : `${groupSource.name} owns the name and the members it placed again, and its next update is applied.`, { title: isSourceOwned(group) ? `Detach from ${groupSource.name}?` : `Attach to ${groupSource.name} again?`, action: isSourceOwned(group) ? "Detach" : "Attach" })}>
+                <input type="hidden" name="detach" value="${isSourceOwned(group) ? 1 : 0}" />
+                <button class="secondary" type="submit">${isSourceOwned(group) ? "Detach" : "Attach again"}</button>
+              </form>
+            </div>`
+          : ""
+      }
+      ${await groupFormHtml(c, group, Number(c.req.query("schema")))}
+      <div data-tab-panel="details">${rule || group.system ? "" : await groupManagersPanel(c.env, group)}</div>
+      <div data-tab-panel="membership">${await groupMembersPanel(c.env, group, msearch, mpage)}</div>
+      <div data-tab-panel="log">
+      ${cardSection(`
+        <div class="row between" style="margin:0 0 6px;"><h2 style="margin:0;">Change history</h2><span><span class="muted">${evTotal}${lq ? " matching" : ""} &middot; </span><a href="/admin/audit?search=${encodeURIComponent(group.name)}">Open in the Log &rarr;</a></span></div>
+        <p class="muted">Every log entry about this group: when it was created and changed, members and managers added and removed, and membership requests. Click a row for its details.</p>
+        ${tabSearchForm(base, "log", "lq", lq, "Search action, actor, IP or details", {})}
+        ${
+          events.length
+            ? `${eventRowsTable(events)}
+               ${paginationControls(base, Math.min(lpage, lpages), lpages, { lq }, "log", "lpage")}`
+            : `<p class="muted">${lq ? `No entry matches "${escapeHtml(lq)}".` : "Nothing recorded yet."}</p>`
+        }
+      `)}
+      </div>`,
       [{ label: "Admin", href: "/admin" }, { label: "Groups", href: "/admin/groups" }, { label: group.name }],
       undefined,
-      rule ? `<span class="badge badge-admin" title="${escapeHtml(ruleDescription(rule))}">Dynamic</span>` : '<span class="pill">Static</span>'
+      groupTypeBadge(group, rule)
     )
   );
 });
@@ -2813,6 +3457,22 @@ admin.post("/admin/groups/bulk", async (c) => {
       const note = `Added ${result.added} membership${result.added === 1 ? "" : "s"} across ${result.applied.length} group${result.applied.length === 1 ? "" : "s"}.`;
       return c.redirect(`/admin/groups?notice=${encodeURIComponent(result.skipped.length ? `${note} Skipped: ${result.skipped.join(", ")}.` : note)}`, 302);
     }
+    if (action === "delete") {
+      if (!groupIds.length) throw new Error("Select at least one group.");
+      let deleted = 0;
+      const skipped: string[] = [];
+      for (const id of [...new Set(groupIds)].slice(0, 500)) {
+        try {
+          await deleteGroup(consoleCtx(c), id);
+          deleted++;
+        } catch (e) {
+          if (!(e instanceof ServiceError)) throw e;
+          if (e.status !== 404) skipped.push(e.message); // 404: already gone - a stale selection.
+        }
+      }
+      const note = `Deleted ${deleted} group${deleted === 1 ? "" : "s"}.`;
+      return c.redirect(`/admin/groups?notice=${encodeURIComponent(skipped.length ? `${note} Skipped: ${skipped.join(" ")}` : note)}`, 302);
+    }
     throw new Error("Pick an action first.");
   } catch (e) {
     return c.redirect(`/admin/groups?error=${encodeURIComponent(e instanceof Error ? e.message : String(e))}`, 302);
@@ -2835,7 +3495,8 @@ admin.post("/admin/groups/:id", async (c) => {
   const { results: before } = await c.env.DB.prepare("SELECT user_id FROM group_members WHERE group_id = ?").bind(id).all<{ user_id: number }>();
   const members = form.rule ? [] : [...new Set([...before.map((b) => b.user_id), ...form.userIds, ...form.addUserIds])];
   await updateGroup(consoleCtx(c), id, form, members);
-  return c.redirect(`/admin/groups/${id}?saved=1`, 302);
+  // Adding members was done on the Membership tab: back to it.
+  return c.redirect(`/admin/groups/${id}?saved=1${form.addUserIds.length ? "#membership" : ""}`, 302);
 });
 
 admin.post("/admin/groups/:id/delete", async (c) => {
@@ -3196,10 +3857,28 @@ admin.get("/admin/apps", async (c) => {
   const canOidc = access.isSuper || grants(access.perms, "oidc:read");
   const canSaml = access.isSuper || grants(access.perms, "saml:read");
   const search = (c.req.query("search") ?? "").slice(0, 100).trim().toLowerCase();
-  const protocolFilter = ["oidc", "saml"].includes(c.req.query("protocol") ?? "") ? c.req.query("protocol")! : "";
+  const canAccessApps = access.isSuper || grants(access.perms, "cfone:read");
+  // Outbound SCIM: an app's own provisioning shows in its row; a target with no app is a SCIM app in its own right.
+  const canScim = access.isSuper || grants(access.perms, "scim:read");
+  const scimTargets = canScim
+    ? (await c.env.DB.prepare("SELECT id, name, enabled, app_type, app_id, scope_mode, scope_group_ids, created_at FROM scim_targets ORDER BY name").all<{ id: number; name: string; enabled: number; app_type: string | null; app_id: number | null; scope_mode: string; scope_group_ids: string; created_at: string }>()).results
+    : [];
+  const provisioningOf = new Map<string, boolean>();
+  for (const t of scimTargets) if (t.app_type && t.app_id && !provisioningOf.has(`${t.app_type}:${t.app_id}`)) provisioningOf.set(`${t.app_type}:${t.app_id}`, t.enabled === 1);
+  const protocolFilter = ["oidc", "saml", "access", "scim"].includes(c.req.query("protocol") ?? "") ? c.req.query("protocol")! : "";
   const accessFilter = ["everyone", "restricted"].includes(c.req.query("access") ?? "") ? c.req.query("access")! : "";
   const pageSize = [25, 50, 100].includes(Number(c.req.query("pageSize"))) ? Number(c.req.query("pageSize")) : 25;
   const page = Math.max(1, Number(c.req.query("page")) || 1);
+  // Cloudflare Access applications that have been given a granting group on
+  // the Cloudflare integration page: FlareID decides who gets them, so they
+  // belong in this list. Unmapped ones stay on that page until they are.
+  const accessApps = canAccessApps
+    ? (
+        await c.env.DB.prepare(
+          "SELECT a.id, a.name, a.updated_at, g.name AS group_name FROM cf_access_apps a JOIN groups g ON g.id = a.granting_group_id"
+        ).all<{ id: number; name: string; updated_at: string; group_name: string }>()
+      ).results
+    : [];
   const [clients, sps] = await Promise.all([
     canOidc
       ? c.env.DB.prepare("SELECT id, name, logo_uri, access_mode, assigned_groups, assigned_users, require_mfa, created_at FROM oauth_clients").all<Pick<OAuthClientRow, "id" | "name" | "logo_uri" | "access_mode" | "assigned_groups" | "assigned_users" | "require_mfa" | "created_at">>().then((r) => r.results)
@@ -3209,16 +3888,32 @@ admin.get("/admin/apps", async (c) => {
       : Promise.resolve([]),
   ]);
   const all = [
-    ...clients.map((cl) => ({ name: cl.name, logo: cl.logo_uri, protocol: "OIDC", accessMode: cl.access_mode, assignedGroups: cl.assigned_groups, assignedUsers: cl.assigned_users, requireMfa: cl.require_mfa === 1, createdAt: cl.created_at, href: `/admin/clients/${cl.id}` })),
-    ...sps.map((sp) => ({ name: sp.name, logo: sp.logo_uri, protocol: "SAML", accessMode: sp.access_mode, assignedGroups: sp.assigned_groups, assignedUsers: sp.assigned_users, requireMfa: sp.require_mfa === 1, createdAt: sp.created_at, href: `/admin/saml/${sp.id}` })),
+    ...clients.map((cl) => ({ name: cl.name, logo: cl.logo_uri as string | null, protocol: "OIDC", accessMode: cl.access_mode as string, assignedGroups: cl.assigned_groups, assignedUsers: cl.assigned_users, requireMfa: cl.require_mfa === 1, createdAt: cl.created_at, href: `/admin/clients/${cl.id}`, grantedBy: "", provisioning: provisioningOf.get(`oidc:${cl.id}`) })),
+    ...sps.map((sp) => ({ name: sp.name, logo: sp.logo_uri as string | null, protocol: "SAML", accessMode: sp.access_mode as string, assignedGroups: sp.assigned_groups, assignedUsers: sp.assigned_users, requireMfa: sp.require_mfa === 1, createdAt: sp.created_at, href: `/admin/saml/${sp.id}`, grantedBy: "", provisioning: provisioningOf.get(`saml:${sp.id}`) })),
+    // An Access app is granted by one group; Cloudflare, not FlareID, signs people in to it.
+    ...accessApps.map((a) => ({ name: a.name, logo: null as string | null, protocol: "Access", accessMode: "restricted", assignedGroups: "[]", assignedUsers: "[]", requireMfa: false, createdAt: a.updated_at, href: `/admin/integrations/cf-one?apps_q=${encodeURIComponent(a.name)}#access-apps`, grantedBy: a.group_name, provisioning: undefined as boolean | undefined })),
+    // A SCIM app: provisioning only, nobody signs in to it through here.
+    ...scimTargets
+      .filter((t) => !t.app_type)
+      .map((t) => {
+        let n = 0;
+        try {
+          n = (JSON.parse(t.scope_group_ids) as unknown[]).length;
+        } catch {
+          n = 0;
+        }
+        return { name: t.name, logo: null as string | null, protocol: "SCIM", accessMode: "scim", assignedGroups: "[]", assignedUsers: "[]", requireMfa: false, createdAt: t.created_at, href: `/admin/integrations/scim/${t.id}`, grantedBy: t.scope_mode === "selected" ? `Pushes ${n} group${n === 1 ? "" : "s"}` : "Pushes all groups", provisioning: (t.enabled === 1) as boolean | undefined };
+      }),
   ]
     .sort((a, b) => a.name.localeCompare(b.name))
     .filter((r) => !search || r.name.toLowerCase().includes(search))
     .filter((r) => !protocolFilter || r.protocol.toLowerCase() === protocolFilter)
-    .filter((r) => !accessFilter || (accessFilter === "everyone" ? r.accessMode === "everyone" : r.accessMode !== "everyone"));
+    .filter((r) => !accessFilter || (r.accessMode !== "scim" && (accessFilter === "everyone" ? r.accessMode === "everyone" : r.accessMode !== "everyone")));
   const totalPages = Math.max(1, Math.ceil(all.length / pageSize));
   const rows = all.slice((page - 1) * pageSize, page * pageSize);
   const restriction = (r: (typeof all)[number]) => {
+    if (r.accessMode === "scim") return `<span class="muted">${r.grantedBy}</span>`;
+    if (r.grantedBy) return `Group: ${escapeHtml(r.grantedBy)}`;
     if (r.accessMode === "everyone") return "Everyone";
     const users = parseAssignedUserIds(r.assignedUsers).length;
     const groups = parseAssignedGroupIds(r.assignedGroups).length;
@@ -3232,6 +3927,7 @@ admin.get("/admin/apps", async (c) => {
     canOidc || canSaml ? `<a href="/admin/apps/catalog"><button class="primary" type="button">Add from catalog</button></a>` : "",
     grants(access.perms, "oidc:write") ? `<a href="/admin/clients/new"><button class="secondary" type="button">New OIDC client</button></a>` : "",
     grants(access.perms, "saml:write") ? `<a href="/admin/saml/new"><button class="secondary" type="button">New SAML app</button></a>` : "",
+    access.isSuper ? `<a href="/admin/integrations/scim/new"><button class="secondary" type="button">New SCIM app</button></a>` : "",
   ].filter(Boolean);
   return c.html(
     layout(
@@ -3239,14 +3935,14 @@ admin.get("/admin/apps", async (c) => {
       "Applications",
       `
       ${c.req.query("saved") ? successBanner("Saved.") : ""}
-      <p class="muted" style="margin:-6px 0 16px; max-width:720px;">Every application people sign in to through this directory - OIDC clients and SAML service providers in one list. Restrict an app to people or groups and only they see it on their launchpad and may sign in.</p>
+      <p class="muted" style="margin:-6px 0 16px;">Every application people sign in to through this directory - OIDC clients and SAML service providers in one list, with the Cloudflare Access applications you have mapped to a group on the <a href="/admin/integrations/cf-one#access-apps">Cloudflare</a> integration. Restrict an app to people or groups and only they see it on their launchpad and may sign in.</p>
       ${cardSection(`
         <form method="GET">
           <div class="row between" style="align-items:flex-start; gap:12px; flex-wrap:wrap;">
             <div style="display:flex; gap:8px; flex-wrap:wrap; flex:1;">
               <input type="text" name="search" placeholder="Search name" value="${escapeHtml(search)}" style="max-width:260px; margin-bottom:0;" />
               <select name="protocol" data-autosubmit style="width:auto; display:inline-block; margin-bottom:0;">
-                ${[["", "All protocols"], ["oidc", "OIDC"], ["saml", "SAML"]].map(([v, l]) => `<option value="${v}" ${v === protocolFilter ? "selected" : ""}>${l}</option>`).join("")}
+                ${[["", "All protocols"], ["oidc", "OIDC"], ["saml", "SAML"], ...(canScim ? [["scim", "SCIM only"]] : []), ...(accessApps.length || protocolFilter === "access" ? [["access", "Cloudflare Access"]] : [])].map(([v, l]) => `<option value="${v}" ${v === protocolFilter ? "selected" : ""}>${l}</option>`).join("")}
               </select>
               <select name="access" data-autosubmit style="width:auto; display:inline-block; margin-bottom:0;">
                 ${[["", "Any access"], ["restricted", "Restricted"], ["everyone", "Everyone"]].map(([v, l]) => `<option value="${v}" ${v === accessFilter ? "selected" : ""}>${l}</option>`).join("")}
@@ -3263,12 +3959,12 @@ admin.get("/admin/apps", async (c) => {
           rows.length === 0
             ? `<p class="muted">${all.length === 0 && !search && !protocolFilter && !accessFilter ? (canOidc || canSaml ? "No applications yet - add one from the catalog, or create a blank one." : "Your roles do not cover any applications.") : `No applications matching ${search ? `"${escapeHtml(search)}"` : "those filters"}.`}</p>`
             : `<table>
-                <thead><tr><th>Name</th><th>Protocol</th><th>Who can use it</th><th>Created</th></tr></thead>
+                <thead><tr><th>Name</th><th>Protocol</th><th>Who can use it</th><th>Provisioning</th><th>Created</th></tr></thead>
                 <tbody>
                   ${rows
                     .map(
                       (r) =>
-                        `<tr><td><span style="display:inline-flex; align-items:center; gap:8px;">${r.logo ? `<img src="${escapeHtml(r.logo)}" alt="" style="width:18px; height:18px; object-fit:contain;" data-hide-on-error />` : ""}<a href="${r.href}">${escapeHtml(r.name)}</a></span></td><td><span class="badge">${r.protocol}</span>${r.requireMfa ? ' <span class="badge badge-pending" title="Sign-in must include a second factor">MFA</span>' : ""}</td><td>${restriction(r)}</td><td class="muted">${ts(r.createdAt, { dateOnly: true })}</td></tr>`
+                        `<tr><td><span style="display:inline-flex; align-items:center; gap:8px;">${r.logo ? `<img src="${escapeHtml(r.logo)}" alt="" style="width:18px; height:18px; object-fit:contain;" data-hide-on-error />` : ""}<a href="${r.href}">${escapeHtml(r.name)}</a></span></td><td><span class="badge">${r.protocol}</span>${r.requireMfa ? ' <span class="badge badge-pending" title="Sign-in must include a second factor">MFA</span>' : ""}</td><td>${restriction(r)}</td><td>${r.provisioning === undefined ? '<span class="muted">-</span>' : r.provisioning ? "SCIM" : '<span class="muted">SCIM, disabled</span>'}</td><td class="muted">${ts(r.createdAt, { dateOnly: true })}</td></tr>`
                     )
                     .join("")}
                 </tbody>
@@ -3298,7 +3994,7 @@ admin.get("/admin/apps/catalog", async (c) => {
       c,
       "App catalog",
       `
-      <p class="muted" style="margin:-6px 0 16px; max-width:720px;">Guided setup for well-known applications: the steps for both sides of the integration, and a template that creates the FlareID record prefilled. Apps a template creates start restricted - assign people or groups on the app's page.</p>
+      <p class="muted" style="margin:-6px 0 16px;">Guided setup for well-known applications: the steps for both sides of the integration, and a template that creates the FlareID record prefilled. Apps a template creates start restricted - assign people or groups on the app's page.</p>
       ${cardSection(`
         <form method="GET">
           <div class="row between" style="align-items:flex-start; gap:12px; flex-wrap:wrap;">
@@ -3430,8 +4126,8 @@ admin.get("/admin/scim", (c) => c.redirect(`/admin/integrations/scim${new URL(c.
 /** Page heading row: the page's description plus its primary action. */
 function integrationIntro(description: string, action?: { href: string; label: string }): string {
   return `<div class="row between" style="margin:0 0 14px 0; align-items:flex-start; gap:16px;">
-    <p class="muted" style="margin:0; max-width:720px;">${description}</p>
-    ${action ? `<a href="${escapeHtml(action.href)}"><button class="primary" type="button">${escapeHtml(action.label)}</button></a>` : ""}
+    <p class="muted" style="margin:0;">${description}</p>
+    ${action ? `<a href="${escapeHtml(action.href)}" style="flex:none;"><button class="primary" type="button" style="white-space:nowrap;">${escapeHtml(action.label)}</button></a>` : ""}
   </div>`;
 }
 
@@ -3455,6 +4151,7 @@ function summaryCard(opts: { title: string; count: string; rows: string[]; empty
 }
 
 admin.get("/admin/integrations", async (c) => {
+  const scimSources = await listScimSources(c.env);
   const [apiKeys, scimTargets, ldapApps, ldapSettings, upstreamIdps] = await Promise.all([
     listApiKeys(c.env),
     listScimTargets(c.env),
@@ -3481,13 +4178,10 @@ admin.get("/admin/integrations", async (c) => {
           manage: "saml",
         })}
         ${summaryCard({
-          title: "SCIM provisioning",
-          count: `${scimTargets.length} target${scimTargets.length === 1 ? "" : "s"}`,
-          rows: scimTargets.map(
-            (t) =>
-              `<tr><td><a href="/admin/integrations/scim/${t.id}">${escapeHtml(t.name)}</a></td><td><code>${escapeHtml(scimHost(t.endpoint) || "—")}</code></td>${t.enabled ? "" : '<td><span class="badge badge-disabled">Disabled</span></td>'}</tr>`
-          ),
-          empty: "Users and groups are not being pushed anywhere.",
+          title: "SCIM",
+          count: `${scimSources.length} source${scimSources.length === 1 ? "" : "s"}`,
+          rows: scimSources.map((x) => `<tr><td>${escapeHtml(x.name)}</td><td class="muted">${x.users} user${x.users === 1 ? "" : "s"}, ${x.groups} group${x.groups === 1 ? "" : "s"}</td></tr>`),
+          empty: `No system provisions in yet. Pushing out is set up on each app, under <a href="/admin/apps">Applications</a>${scimTargets.length ? ` (${scimTargets.length} set up)` : ""}.`,
           manage: "scim",
         })}
         ${summaryCard({
@@ -3690,13 +4384,20 @@ admin.post("/admin/sms", async (c) => {
 // ---------- Cloudflare One ----------
 
 const CFONE = "/admin/integrations/cf-one";
+const ACCESS_APPS_PER_PAGE = 15;
 
 admin.get(CFONE, async (c) => {
   const config = await getCfOne(c.env);
   const enabled = await enabledListSyncs(c.env);
   const status = await listSyncStatus(c.env);
-  const watched = await watchlist(c.env);
   const accessApps = await listAccessApps(c.env);
+  // The Access applications card: search and 15 a page, kept in the URL.
+  const appsSearch = (c.req.query("apps_q") ?? "").trim().slice(0, 100);
+  const appsNeedle = appsSearch.toLowerCase();
+  const appsFound = appsNeedle ? accessApps.filter((a) => [a.name, a.hostname ?? "", a.type ?? ""].some((v) => v.toLowerCase().includes(appsNeedle))) : accessApps;
+  const appsPages = Math.max(1, Math.ceil(appsFound.length / ACCESS_APPS_PER_PAGE));
+  const appsPage = Math.min(appsPages, Math.max(1, Number(c.req.query("page")) || 1));
+  const appsShown = appsFound.slice((appsPage - 1) * ACCESS_APPS_PER_PAGE, appsPage * ACCESS_APPS_PER_PAGE);
   const appsSyncHours = await accessAppsSyncHours(c.env);
   const roleGroupSet = await adminRoleGroupIds(c.env);
   const grantableGroups = (await c.env.DB.prepare("SELECT id, name FROM groups WHERE (rule IS NULL OR rule = '') AND (system IS NULL OR system = '') ORDER BY name").all<{ id: number; name: string }>()).results.filter((g) => !roleGroupSet.has(g.id));
@@ -3719,7 +4420,7 @@ admin.get(CFONE, async (c) => {
   return c.html(
     layout(
       c,
-      "Cloudflare One",
+      "Cloudflare",
       `
       ${c.req.query("saved") ? successBanner("Saved.") : ""}
       ${c.req.query("synced") ? successBanner(`Sync ran: ${escapeHtml(c.req.query("synced")!)} list${c.req.query("synced") === "1" ? "" : "s"} updated${c.req.query("failed") ? `, ${escapeHtml(c.req.query("failed")!)} failed - see below` : ""}.`) : ""}
@@ -3727,6 +4428,12 @@ admin.get(CFONE, async (c) => {
       ${c.req.query("connected") ? successBanner(`Connected to Cloudflare account ${escapeHtml(c.req.query("connected")!)}.`) : ""}
       ${c.req.query("login_setup") ? successBanner(`FlareID ${c.req.query("login_setup") === "created" ? "was added as" : "was updated as"} a Zero Trust login method. ${scimNote[c.req.query("scim") ?? ""] ?? ""}`) : ""}
       ${c.req.query("error") ? `<p class="error">${escapeHtml(c.req.query("error") ?? "")}</p>` : ""}
+      <div class="tabs" data-tabs role="tablist">
+        <button type="button" role="tab" data-tab="connection">Connection</button>
+        <button type="button" role="tab" data-tab="list-sync">List sync</button>
+        <button type="button" role="tab" data-tab="applications">Access applications</button>
+      </div>
+      <div data-tab-panel="connection">
       ${cardSection(`
         <div class="row between" style="margin:0 0 6px; align-items:flex-start;">
           <h2 style="margin:0;">Connect with Cloudflare <span class="muted" style="font-weight:400;">(recommended)</span></h2>
@@ -3772,19 +4479,27 @@ admin.get(CFONE, async (c) => {
         </details>
       `)}
       ${cardSection(`
-        <h2>Sign in to Zero Trust with FlareID</h2>
-        <p class="muted">To let people sign in to Access applications, Gateway and the Cloudflare One Client with their FlareID account and groups, add FlareID as a login method in Zero Trust. Nothing on this page is needed for that.</p>
-        <ol class="steps">
-          <li>Create the OIDC app here: <a href="/admin/apps/catalog/cloudflare-access">Applications &rarr; App catalog &rarr; Cloudflare Access</a>. It shows the client ID, secret and endpoint URLs to copy.</li>
-          <li>In the Zero Trust dashboard, go to <strong>Settings &rarr; Authentication &rarr; Login methods &rarr; Add new &rarr; OpenID Connect</strong> and paste them in. Its redirect URL (<code>https://&lt;team&gt;.cloudflareaccess.com/cdn-cgi/access/callback</code>) goes back into the FlareID app.</li>
-          <li>Use FlareID on your Access applications, and match on <code>email</code> or the <code>groups</code> claim in policies.</li>
-        </ol>
-        <p class="muted">Step by step: <a href="/docs/cloudflare-access" target="_blank" rel="noopener">Cloudflare Access guide</a>.</p>
+        <div class="row between" style="margin:0 0 6px; align-items:flex-start;">
+          <h2 style="margin:0;">Sign in to Zero Trust with FlareID</h2>
+          <span class="badge badge-status ${loginIdp ? "badge-active" : "badge-neutral"}">${loginIdp ? "Configured" : "Not configured"}</span>
+        </div>
+        <p class="muted">To let people sign in to Access applications, Gateway and the Cloudflare One Client with their FlareID account and groups, add FlareID as a login method in Zero Trust.</p>
         ${
           ready && teamName
-            ? `<form method="POST" action="${CFONE}/login-setup" style="margin:0;"><p style="margin:0 0 8px;"><strong>Or let FlareID do it</strong> over the connection below: it creates the OIDC app, adds FlareID as a login method in team <code>${escapeHtml(teamName)}</code> and turns on SCIM so users and groups are pushed to Access.${loginIdp ? ` Already set up (login method <code>${escapeHtml(loginIdp)}</code>); running it again rotates the client secret and updates the login method.` : ""}</p><button class="primary" type="submit">${loginIdp ? "Update the login method" : "Set it up for me"}</button></form>`
-            : `<p class="muted" style="margin:0;">Connect your Zero Trust account below (with the team name) and FlareID can do these steps for you.</p>`
+            ? `<p>${loginIdp ? `FlareID is a login method in team <code>${escapeHtml(teamName)}</code> (<code>${escapeHtml(loginIdp)}</code>). Updating it rotates the client secret and updates the login method.` : `FlareID can do it for you: it creates the OIDC app, adds FlareID as a login method in team <code>${escapeHtml(teamName)}</code> and turns on SCIM so users and groups are pushed to Access.`}</p>
+               <form method="POST" action="${CFONE}/login-setup" style="margin:0;"><div class="form-actions end" style="margin:0 0 14px;"><button class="primary" type="submit">${loginIdp ? "Update the login method" : "Set it up for me"}</button></div></form>`
+            : `<p class="muted">Connect your Zero Trust account (with the team name) and FlareID can do this for you.</p>`
         }
+        <details class="setup">
+          <summary>Manual set-up instructions</summary>
+          <p class="muted">Nothing else on this page is needed to do it by hand.</p>
+          <ol class="steps">
+            <li>Create the OIDC app here: <a href="/admin/apps/catalog/cloudflare-access">Applications &rarr; App catalog &rarr; Cloudflare Access</a>. It shows the client ID, secret and endpoint URLs to copy.</li>
+            <li>In the Zero Trust dashboard, go to <strong>Settings &rarr; Authentication &rarr; Login methods &rarr; Add new &rarr; OpenID Connect</strong> and paste them in. Its redirect URL (<code>https://&lt;team&gt;.cloudflareaccess.com/cdn-cgi/access/callback</code>) goes back into the FlareID app.</li>
+            <li>Use FlareID on your Access applications, and match on <code>email</code> or the <code>groups</code> claim in policies.</li>
+          </ol>
+          <p class="muted" style="margin:0;">Step by step: <a href="/docs/cloudflare-access" target="_blank" rel="noopener">Cloudflare Access guide</a>.</p>
+        </details>
       `)}
 
       <form method="POST" action="${CFONE}">
@@ -3793,6 +4508,7 @@ admin.get(CFONE, async (c) => {
           <h2 style="margin:0;">Connect your Zero Trust account <span class="muted" style="font-weight:400;">(optional)</span></h2>
           <span class="badge badge-status ${ready ? "badge-active" : "badge-neutral"}">${ready ? "Connected" : "Not connected"}</span>
         </div>
+        ${viaOAuth ? `<p>${ready ? "Connected" : "Set up"} through <strong>Connect with Cloudflare</strong> above, which fills in the account and team. To remove the connection, select <strong>Disconnect</strong> there.</p>` : ""}
         <p class="muted">Lets FlareID read and write your Zero Trust configuration. With it, you can:</p>
         <ul class="muted" style="margin:0 0 14px; padding-left:20px;">
           <li>keep Gateway lists in step with FlareID groups (<strong>List sync</strong> below);</li>
@@ -3806,8 +4522,8 @@ admin.get(CFONE, async (c) => {
           </div>
           <div>
             <label for="api_token">API token</label>
-            <input type="password" id="api_token" name="api_token" value="" placeholder="${config?.apiToken ? "Stored - leave blank to keep" : "Zero Trust Edit token"}" autocomplete="off" />
-            <p class="muted" style="margin:-10px 0 0;">Needs <strong>Account &rarr; Zero Trust &rarr; Edit</strong>. Stored sealed, never shown again.</p>
+            <input type="password" id="api_token" name="api_token" value="" placeholder="${viaOAuth ? "Not needed - connected with Cloudflare" : config?.apiToken ? "Stored - leave blank to keep" : "Zero Trust Edit token"}" autocomplete="off" />
+            <p class="muted" style="margin:-10px 0 0;">${viaOAuth ? "Leave blank. A token saved here replaces the Connect with Cloudflare connection." : "Needs <strong>Account &rarr; Zero Trust &rarr; Edit</strong>. Stored sealed, never shown again."}</p>
           </div>
         </div>
         <div class="field-row">
@@ -3818,9 +4534,10 @@ admin.get(CFONE, async (c) => {
           </div>
           <div>
             <label class="check-row" style="margin-top:26px;"><input type="checkbox" name="access_logout" value="1"${accessLogout ? " checked" : ""} /> Sign people out of Cloudflare Access too</label>
-            <p class="muted" style="margin:4px 0 0;">Access ignores OIDC sign-out, so without this, signing out of ${escapeHtml(c.get("appName"))} leaves the Access session alive and the next visit to an Access app signs them straight back in. With it, sign-out ends by passing through <code>https://&lt;team&gt;.cloudflareaccess.com/cdn-cgi/access/logout</code>.${envTeamDomain ? ` <strong>Overridden by the CF_TEAM_DOMAIN variable (${escapeHtml(envTeamDomain)}).</strong>` : ""}</p>
+            <p class="muted" style="margin:4px 0 0;">Access ignores OIDC sign-out, so without this, signing out of ${escapeHtml(c.get("appName"))} leaves the Access session alive and the next visit to an Access app signs them straight back in. With it, sign-out ends by passing through <code>https://&lt;team&gt;.cloudflareaccess.com/cdn-cgi/access/logout</code>. Access only sends people back to a hostname that is one of its applications: if <code>${escapeHtml(new URL(origin).host)}</code> isn't, ${escapeHtml(c.get("appName"))} signs them out of Access in the background instead, which some browsers block. Adding an Access application for this hostname (the admin console one below is enough) makes it reliable.${envTeamDomain ? ` <strong>Overridden by the CF_TEAM_DOMAIN variable (${escapeHtml(envTeamDomain)}).</strong>` : ""}</p>
           </div>
         </div>
+        <div class="form-actions end" style="margin:14px 0 0;"><button class="primary" type="submit">Save</button></div>
       `)}
 
       ${cardSection(`
@@ -3851,11 +4568,13 @@ admin.get(CFONE, async (c) => {
             </div>
             <div></div>
           </div>
+          <div class="form-actions end" style="margin:14px 0 0;"><button class="primary" type="submit">Save</button></div>
         </details>
       `)}
-      <div class="form-actions end" style="margin:0 0 18px;"><button class="primary" type="submit">Save</button></div>
       </form>
+      </div>
 
+      <div data-tab-panel="list-sync">
       ${cardSection(`
         <h2>List sync</h2>
         <p class="muted">Keeps Cloudflare One gateway lists in step with the directory, so Gateway and Access policies can reference them. A group's own sync switch is on its page under Groups.</p>
@@ -3880,15 +4599,27 @@ admin.get(CFONE, async (c) => {
             : `<p class="muted">Set the account ID and API token above first - without the token there is nothing to push with.</p>`
         }
       `)}
+      </div>
+
+      <div data-tab-panel="applications">
+      <span id="access-apps"></span>
       ${cardSection(`
-        <h2>Access applications</h2>
+        <div class="row between" style="margin:0 0 6px;"><h2 style="margin:0;">Access applications</h2>${accessApps.length ? `<span class="muted">${appsSearch ? `${appsFound.length} of ${accessApps.length}` : accessApps.length} application${accessApps.length === 1 ? "" : "s"}</span>` : ""}</div>
         <p class="muted">Cloudflare Access applications pulled read-only from this account. Map each app to the static group whose membership grants it: Access policies that Include that group then decide reachability, members see the app on their Applications page, and an approved access request is just a group-join. FlareID never writes Access config - changes made in Zero Trust land here on the next sync (on your cadence, or on demand).</p>
         ${
           ready
             ? `${accessApps.length
-                ? `<table>
+                ? `<form method="GET" action="${CFONE}#access-apps" style="margin:0 0 12px;">
+                    <div style="display:flex; gap:8px; flex-wrap:wrap;">
+                      <input type="search" name="apps_q" placeholder="Search name or hostname" value="${escapeHtml(appsSearch)}" style="max-width:260px; margin-bottom:0;" />
+                      <button class="secondary" type="submit">Search</button>
+                      ${appsSearch ? `<a href="${CFONE}#access-apps"><button class="link-button" type="button">Clear</button></a>` : ""}
+                    </div>
+                  </form>
+                  ${appsShown.length ? "" : `<p class="muted">No application matches "${escapeHtml(appsSearch)}".</p>`}
+                  <table${appsShown.length ? "" : ' style="display:none;"'}>
                     <thead><tr><th>Application</th><th>Granted by</th><th>Requestable</th><th></th></tr></thead>
-                    <tbody>${accessApps
+                    <tbody>${appsShown
                       .map((a) => {
                         const hints = grantHints(a);
                         return `<tr>
@@ -3906,11 +4637,12 @@ admin.get(CFONE, async (c) => {
                               <span class="track"></span>
                             </label>
                           </td>
-                          <td><form id="cfapp-${a.id}" method="POST" action="${CFONE}/apps/${a.id}" style="margin:0;"><button class="secondary" type="submit" style="margin:0;">Save</button></form></td>
+                          <td><form id="cfapp-${a.id}" method="POST" action="${CFONE}/apps/${a.id}" style="margin:0;"><input type="hidden" name="apps_q" value="${escapeHtml(appsSearch)}" /><input type="hidden" name="page" value="${appsPage}" /><button class="secondary" type="submit" style="margin:0; height:38px;">Save</button></form></td>
                         </tr>`;
                       })
                       .join("")}</tbody>
-                  </table>`
+                  </table>
+                  ${paginationControls(CFONE, appsPage, appsPages, appsSearch ? { apps_q: appsSearch } : {}, "access-apps")}`
                 : `<p class="muted">Nothing synced yet - pull this account's Access applications to map them here.</p>`}
               <div class="row" style="justify-content:flex-start; gap:16px; margin-top:12px; flex-wrap:wrap;">
                 <form method="POST" action="${CFONE}/apps/sync" style="margin:0;">
@@ -3927,39 +4659,9 @@ admin.get(CFONE, async (c) => {
             : `<p class="muted">Set the account ID and API token above first - there is nothing to pull with.</p>`
         }
       `)}
-      ${cardSection(`
-        <h2>High risk</h2>
-        <p class="muted">People the <a href="/admin/security/risk">risk engine</a> rates High - from its signals or set by hand. They're in the built-in <em>User Risk: High</em> group (and Medium and Low in theirs), which the risk lists above push to Cloudflare. Setting someone here makes them at least High; clearing removes that setting.</p>
-        ${
-          watched.length
-            ? `<table>
-                <thead><tr><th>Person</th><th>Reason</th><th>Source</th><th>Flagged</th><th>Until</th><th></th></tr></thead>
-                <tbody>${watched
-                  .map(
-                    (w) => `<tr>
-                      <td><a href="/admin/users/${w.user_id}">${escapeHtml(w.display_name || w.upn)}</a><br/><span class="muted">${escapeHtml(w.upn)}</span></td>
-                      <td>${escapeHtml(w.reason)}</td>
-                      <td class="muted">${escapeHtml(w.source)}</td>
-                      <td>${ts(w.flagged_at)}</td>
-                      <td class="muted">${w.expires_at ? ts(w.expires_at) : "until cleared"}</td>
-                      <td><form method="POST" action="${CFONE}/watch/${w.user_id}/remove"><button class="link-button" type="submit">Clear</button></form></td>
-                    </tr>`
-                  )
-                  .join("")}</tbody>
-              </table>`
-            : '<p class="muted">Nobody is rated High.</p>'
-        }
-        <form method="POST" action="${CFONE}/watch" style="margin-top:12px;">
-          <div class="field-row">
-            <div>${remoteMultiSelect("user_id", "/admin/users/lookup", [], "Person to flag...", true)}</div>
-            <div><input type="text" name="reason" placeholder="Reason - shown on the user page" maxlength="300" required /></div>
-            <div><input type="number" name="ttl_hours" min="0" placeholder="Hours (blank = until cleared)" style="width:200px;" /></div>
-          </div>
-          <button class="secondary" type="submit">Set as High risk</button>
-        </form>
-      `)}
+      </div>
       `,
-      [{ label: "Admin", href: "/admin" }, INTEGRATIONS_CRUMB, { label: "Cloudflare One" }]
+      [{ label: "Admin", href: "/admin" }, INTEGRATIONS_CRUMB, { label: "Cloudflare" }]
     )
   );
 });
@@ -3973,7 +4675,7 @@ admin.post(CFONE, async (c) => {
     const lists = LIST_SYNCS.map((l) => l.key).filter((k) => body[`list_${k}`] === "1");
     await setEnabledListSyncs(c.env, lists);
     await audit(consoleCtx(c), "cfone.configured", "cloudflare-one", { lists });
-    return c.redirect(`${CFONE}?saved=1`, 302);
+    return c.redirect(`${CFONE}?saved=1#list-sync`, 302);
   }
   const team = String(body.team ?? "").trim();
   const accessAud = String(body.access_aud ?? "").trim();
@@ -4026,7 +4728,7 @@ admin.post(`${CFONE}/oauth/start`, async (c) => {
 // Cloudflare sends the browser back here. A GET (it is a redirect), so it
 // checks the write permission itself; state ties it to the admin who started.
 admin.get(`${CFONE}/oauth/callback`, async (c) => {
-  if (!grants(c.get("access")?.perms ?? [], "cfone:write")) return c.redirect(`${CFONE}?error=${encodeURIComponent("Connecting Cloudflare needs permission to change the Cloudflare One integration.")}`, 302);
+  if (!grants(c.get("access")?.perms ?? [], "cfone:write")) return c.redirect(`${CFONE}?error=${encodeURIComponent("Connecting Cloudflare needs permission to change the Cloudflare integration.")}`, 302);
   const denied = c.req.query("error");
   if (denied) {
     const why = c.req.query("error_description") || denied;
@@ -4071,29 +4773,7 @@ admin.post(`${CFONE}/sync`, async (c) => {
   if (!config?.apiToken) return c.redirect(`${CFONE}?error=${encodeURIComponent("Set the account ID and API token first.")}`, 302);
   const result = await syncLists(c.env, config);
   await sweepWatchlist(c.env);
-  return c.redirect(`${CFONE}?synced=${result.synced.length}${Object.keys(result.failed).length ? `&failed=${Object.keys(result.failed).length}` : ""}`, 302);
-});
-
-admin.post(`${CFONE}/watch`, async (c) => {
-  const body = await c.req.parseBody();
-  const userId = Number(Array.isArray(body.user_id) ? body.user_id[0] : body.user_id);
-  const reason = String(body.reason ?? "").trim().slice(0, 300);
-  const ttl = Math.max(0, Number(body.ttl_hours ?? 0) || 0);
-  if (!userId || !reason) return c.redirect(`${CFONE}?error=${encodeURIComponent("Pick a person and give a reason.")}`, 302);
-  await assertMayTouchUser(consoleCtx(c), userId);
-  await flagUser(c.env, userId, reason, "manual", ttl);
-  const upn = (await c.env.DB.prepare("SELECT upn FROM users WHERE id = ?").bind(userId).first<{ upn: string }>())?.upn ?? `#${userId}`;
-  await audit(consoleCtx(c), "cfone.user_flagged", upn, { reason });
-  return c.redirect(`${CFONE}?saved=1`, 302);
-});
-
-admin.post(`${CFONE}/watch/:uid/remove`, async (c) => {
-  const userId = Number(c.req.param("uid"));
-  await assertMayTouchUser(consoleCtx(c), userId);
-  await unflagUser(c.env, userId);
-  const upn = (await c.env.DB.prepare("SELECT upn FROM users WHERE id = ?").bind(userId).first<{ upn: string }>())?.upn ?? `#${userId}`;
-  await audit(consoleCtx(c), "cfone.user_unflagged", upn);
-  return c.redirect(`${CFONE}?saved=1`, 302);
+  return c.redirect(`${CFONE}?synced=${result.synced.length}${Object.keys(result.failed).length ? `&failed=${Object.keys(result.failed).length}` : ""}#list-sync`, 302);
 });
 
 admin.post(`${CFONE}/apps/sync`, async (c) => {
@@ -4102,7 +4782,7 @@ admin.post(`${CFONE}/apps/sync`, async (c) => {
   try {
     const result = await syncAccessApps(c.env, config);
     await audit(consoleCtx(c), "cfone.access_apps_synced", "cloudflare-one", { synced: result.synced, removed: result.removed });
-    return c.redirect(`${CFONE}?apps_synced=${result.synced}&apps_removed=${result.removed}`, 302);
+    return c.redirect(`${CFONE}?apps_synced=${result.synced}&apps_removed=${result.removed}#access-apps`, 302);
   } catch (e) {
     return c.redirect(`${CFONE}?error=${encodeURIComponent(e instanceof Error ? e.message : String(e))}`, 302);
   }
@@ -4116,7 +4796,7 @@ admin.post(`${CFONE}/apps/schedule`, async (c) => {
   }
   await setSetting(c.env, "cfone.apps_sync_hours", String(hours));
   await audit(consoleCtx(c), "cfone.access_apps_schedule", "cloudflare-one", { hours });
-  return c.redirect(`${CFONE}?saved=1`, 302);
+  return c.redirect(`${CFONE}?saved=1#access-apps`, 302);
 });
 
 admin.post(`${CFONE}/apps/:id`, async (c) => {
@@ -4128,7 +4808,13 @@ admin.post(`${CFONE}/apps/:id`, async (c) => {
   } catch (e) {
     return c.redirect(`${CFONE}?error=${encodeURIComponent(e instanceof Error ? e.message : String(e))}`, 302);
   }
-  return c.redirect(`${CFONE}?saved=1`, 302);
+  // Back to the same page of the same search.
+  const back = new URLSearchParams({ saved: "1" });
+  const q = String(body.apps_q ?? "").trim().slice(0, 100);
+  if (q) back.set("apps_q", q);
+  const page = Math.floor(Number(body.page)) || 1;
+  if (page > 1) back.set("page", String(page));
+  return c.redirect(`${CFONE}?${back.toString()}#access-apps`, 302);
 });
 
 const SIGNALS = "/admin/integrations/signals";
@@ -4461,7 +5147,10 @@ admin.get("/admin/integrations/api-keys", async (c) => {
                             ${
                               k.revoked_at
                                 ? ""
-                                : `${iconLink(`/admin/api-keys/${k.id}/edit`, "edit", "Edit")}<form method="POST" action="/admin/api-keys/${k.id}/revoke" ${confirmAttrs(
+                                : `${iconLink(`/admin/api-keys/${k.id}/edit`, "edit", "Edit")}<form method="POST" action="/admin/api-keys/${k.id}/roll" ${confirmAttrs(
+                                    `"${k.name}" gets a new value, shown once on the next page. The current value stops working immediately, so anything using it needs the new one.`,
+                                    { title: "Roll this API key?", action: "Roll key", danger: true }
+                                  )}>${iconButton("refresh", "Roll key")}</form><form method="POST" action="/admin/api-keys/${k.id}/revoke" ${confirmAttrs(
                                     `Anything using "${k.name}" stops working immediately. This cannot be undone.`,
                                     { title: "Revoke this API key?", action: "Revoke", danger: true }
                                   )}>${iconButton("logOut", "Revoke", { danger: true })}</form>`
@@ -4518,52 +5207,136 @@ function scimMappingRowHtml(m?: { target: string; expression: string; enabled: b
 }
 
 admin.get("/admin/integrations/scim", async (c) => {
-  const targets = await listScimTargets(c.env);
   const mappings = await listScimMappings(c.env);
   const correlationKeys = await getCorrelationKeys(c.env);
-  const masteredFields = await getMasteredFields(c.env);
-  // Per-target pushed counts for the list (one grouped query each way).
-  const [{ results: userCounts }, { results: groupCounts }] = await Promise.all([
-    c.env.DB.prepare("SELECT target_id, COUNT(*) AS n FROM scim_user_links GROUP BY target_id").all<{ target_id: number; n: number }>(),
-    c.env.DB.prepare("SELECT target_id, COUNT(*) AS n FROM scim_group_links GROUP BY target_id").all<{ target_id: number; n: number }>(),
-  ]);
-  const usersBy = new Map(userCounts.map((r) => [r.target_id, r.n]));
-  const groupsBy = new Map(groupCounts.map((r) => [r.target_id, r.n]));
-  const scimLog = await scimLogTail(c.env);
+  const scimSources = await listScimSources(c.env);
+  // The Log tab: SCIM activity both ways, searchable, by direction and by source.
+  const logQ = (c.req.query("lq") ?? "").slice(0, 100);
+  const logSourceId = Number(c.req.query("lsource")) || 0;
+  // "Client" asks for what was sent out, which no source wrote: it drops a source left selected.
+  const logSource = c.req.query("ldir") === "client" ? null : (scimSources.find((x) => x.id === logSourceId) ?? null);
+  const logDir = logSource ? "server" : c.req.query("ldir") === "client" || c.req.query("ldir") === "server" ? (c.req.query("ldir") as "client" | "server") : "";
+  const logPage = pageParam(c.req.query("lpage"));
+  const { results: sourceKeys } = await c.env.DB.prepare("SELECT s.id, k.name FROM scim_sources s JOIN api_keys k ON k.id = s.key_id").all<{ id: number; name: string }>();
+  const keyNameBy = new Map(sourceKeys.map((k) => [k.id, k.name]));
+  const logKeyName = logSource ? (keyNameBy.get(logSource.id) ?? null) : null;
+  const { rows: logRows, total: logTotal } = await scimEvents(c.env, {
+    q: logQ,
+    direction: logDir,
+    source: logSource ? { id: logSource.id, name: logSource.name, keyName: logKeyName } : null,
+    limit: LOG_PAGE_SIZE,
+    offset: (logPage - 1) * LOG_PAGE_SIZE,
+  });
+  const logPages = Math.max(1, Math.ceil(logTotal / LOG_PAGE_SIZE));
+  const logFiltered = Boolean(logQ || logDir || logSource);
+  // Which source wrote an entry: its tag, or (entries from before tagging) the token it was written with.
+  const sourceByActor = new Map<string, string>();
+  for (const x of scimSources) {
+    sourceByActor.set(`api-key:SCIM source: ${x.name}`, x.name);
+    if (keyNameBy.has(x.id)) sourceByActor.set(`api-key:${keyNameBy.get(x.id)}`, x.name);
+  }
+  const logSourceOf = (e: AuditLogRow): string => {
+    if (!isScimServerAction(e.action)) return "";
+    if (e.action.startsWith("scim.source_")) return e.target ?? "";
+    try {
+      const tagged = e.details ? (JSON.parse(e.details) as { source?: unknown }).source : undefined;
+      if (typeof tagged === "string" && tagged) return tagged;
+    } catch {
+      // Details that are not JSON carry no tag.
+    }
+    return sourceByActor.get(e.actor_upn ?? "") ?? "";
+  };
+  // Each source's own sign-in policy (attached to that source's built-in group).
+  const policies = await listPolicies(c.env);
+  const policyBySource = await sourcePolicies(c.env);
+  const scimServerUrl = `${(c.env.ISSUER_URL || new URL(c.req.url).origin).replace(/\/$/, "")}/scim/v2`;
   return c.html(
     layout(
       c,
-      "SCIM provisioning",
+      "SCIM",
       `
       ${c.req.query("saved") ? successBanner("Saved.") : ""}
       ${c.req.query("error") ? `<p class="error">${escapeHtml(c.req.query("error")!)}</p>` : ""}
+      <p class="muted" style="margin:-6px 0 14px;">Systems that provision <em>into</em> ${escapeHtml(c.get("appName"))}. Pushing users and groups <em>out</em> to an application is set up on that application's Provisioning tab, or as a SCIM app, under <a href="/admin/apps">Applications</a>.</p>
+      <div class="tabs" data-tabs role="tablist">
+        <button type="button" role="tab" data-tab="server">Server</button>
+        <button type="button" role="tab" data-tab="log">Log</button>
+      </div>
+      <div data-tab-panel="log">
       ${cardSection(`
-        ${integrationIntro("FlareID acts as a SCIM 2.0 <em>client</em>, pushing users and groups to one or more SCIM servers &mdash; for example the endpoint and secret Cloudflare generates once you enable SCIM on this IdP's Access identity provider. Each target has its own scope and push tuning.", { href: "/admin/integrations/scim/new", label: "+ New target" })}
+        <div class="row between" style="margin:0 0 6px;"><h2 style="margin:0;">Sync log</h2><span><span class="muted">${logTotal}${logFiltered ? " matching" : ""} &middot; </span><a href="/admin/audit?search=scim.">Open in the Log &rarr;</a></span></div>
+        <p class="muted">SCIM activity in both directions: what each source wrote in (server), and syncs, tests and failures pushing out to targets (client). Click a row for its details.</p>
+        <form method="GET" action="/admin/integrations/scim#log" style="margin:0 0 12px;">
+          <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
+            <input type="search" name="lq" placeholder="Search action, actor, target, IP or details" value="${escapeHtml(logQ)}" style="max-width:300px; margin-bottom:0;" />
+            <select name="ldir" data-autosubmit aria-label="Direction" style="width:auto; margin-bottom:0;">
+              <option value="">Client and server</option>
+              <option value="client" ${logDir === "client" ? "selected" : ""}>Client (sent out)</option>
+              <option value="server" ${logDir === "server" ? "selected" : ""}>Server (received)</option>
+            </select>
+            <select name="lsource" data-autosubmit aria-label="Source" style="width:auto; margin-bottom:0;">
+              <option value="">All sources</option>
+              ${scimSources.map((x) => `<option value="${x.id}" ${logSource?.id === x.id ? "selected" : ""}>${escapeHtml(x.name)}</option>`).join("")}
+            </select>
+            <button class="secondary" type="submit">Search</button>
+            ${logFiltered ? '<a href="/admin/integrations/scim#log"><button class="link-button" type="button">Clear</button></a>' : ""}
+          </div>
+        </form>
         ${
-          targets.length === 0
-            ? '<p class="muted">No SCIM targets yet &mdash; users and groups are not being pushed anywhere.</p>'
-            : `<table>
-                <thead><tr><th>Name</th><th>Endpoint</th><th>Scope</th><th>Pushed</th><th>Status</th></tr></thead>
-                <tbody>
-                  ${targets
-                    .map(
-                      (t) =>
-                        `<tr${t.enabled ? "" : ' style="opacity:.55;"'}>
-                          <td><a href="/admin/integrations/scim/${t.id}">${escapeHtml(t.name)}</a></td>
-                          <td><code>${escapeHtml(scimHost(t.endpoint) || "—")}</code></td>
-                          <td>${t.scope.mode === "all" ? "All groups" : `${t.scope.groupIds.length} group${t.scope.groupIds.length === 1 ? "" : "s"}`}</td>
-                          <td class="muted">${usersBy.get(t.id) ?? 0} user${(usersBy.get(t.id) ?? 0) === 1 ? "" : "s"}, ${groupsBy.get(t.id) ?? 0} group${(groupsBy.get(t.id) ?? 0) === 1 ? "" : "s"}</td>
-                          <td><span class="badge ${t.enabled ? "badge-active" : "badge-disabled"}">${t.enabled ? "Enabled" : "Disabled"}</span></td>
-                        </tr>`
-                    )
-                    .join("")}
-                </tbody>
+          logRows.length
+            ? `${eventRowsTable(logRows, [
+                { head: "Direction", cell: (e) => (isScimServerAction(e.action) ? "Server" : "Client") },
+                { head: "Source", cell: (e) => escapeHtml(logSourceOf(e)) || '<span class="muted">-</span>' },
+              ])}
+               ${paginationControls("/admin/integrations/scim", Math.min(logPage, logPages), logPages, { lq: logQ, ldir: logSource ? "" : logDir, lsource: logSource ? String(logSource.id) : "" }, "log", "lpage")}`
+            : `<p class="muted">${logFiltered ? "No entry matches." : "No SCIM activity yet."}</p>`
+        }
+      `)}
+      </div>
+
+      <div data-tab-panel="server">
+      ${cardSection(`
+        <h2>Sources</h2>
+        <p class="muted">One source per upstream system, each with its own token. What a source writes is read-only here until you detach it. <strong>Sign-in policy</strong> applies an <a href="/admin/security/policies">authentication policy</a> to everyone the source provisions.</p>
+        <div class="row between" style="margin:12px 0 0; align-items:flex-end; gap:24px; flex-wrap:wrap;">
+          ${attrHtml("SCIM base URL", `<code>${escapeHtml(scimServerUrl)}</code> ${copyButton(scimServerUrl, "Copy")}`).replace('class="attr"', 'class="attr" style="border-bottom:0; padding-bottom:0;"')}
+          <form method="POST" action="/admin/scim/sources" style="margin:0; flex:1; min-width:280px; max-width:460px;">
+            <div class="inline-action"><input type="text" id="source_name" name="name" aria-label="Name of the new source" placeholder="Name, such as Okta or Workday" maxlength="80" required /><button class="primary" type="submit">Add source</button></div>
+          </form>
+        </div>
+        ${
+          scimSources.length
+            ? `<table style="margin-top:12px;">
+                <thead><tr><th>Source</th><th>Token</th><th>Last used</th><th>Owns</th><th>Sign-in policy</th><th></th></tr></thead>
+                <tbody>${scimSources
+                  .map(
+                    (x) => `<tr>
+                      <td><strong>${escapeHtml(x.name)}</strong></td>
+                      <td>${x.key_prefix && !x.key_revoked_at ? `<code>${escapeHtml(x.key_prefix)}...</code>` : '<span class="badge badge-disabled">No working token</span>'}</td>
+                      <td class="muted">${x.key_last_used_at ? ts(x.key_last_used_at) : "never"}</td>
+                      <td><a href="/admin/users?source=${x.id}">${x.users} user${x.users === 1 ? "" : "s"}</a>, <a href="/admin/groups?source=${x.id}">${x.groups} group${x.groups === 1 ? "" : "s"}</a></td>
+                      <td>
+                        <form method="POST" action="/admin/scim/sources/${x.id}/policy" style="margin:0;">
+                          <select name="policy_id" data-autosubmit aria-label="Sign-in policy for ${escapeHtml(x.name)}" style="margin:0; width:auto; max-width:240px;">
+                            <option value="">None of its own</option>
+                            ${policies.map((pl) => `<option value="${pl.id}" ${policyBySource.get(x.id) === pl.id ? "selected" : ""}>${escapeHtml(pl.name)}</option>`).join("")}
+                          </select>
+                        </form>
+                      </td>
+                      <td style="white-space:nowrap;"><div class="row-actions">
+                        <form method="POST" action="/admin/scim/sources/${x.id}/rotate" ${x.key_prefix && !x.key_revoked_at ? confirmAttrs(`The current token for ${x.name} stops working immediately. The new one is shown to you once.`, { title: `Rotate the token for ${x.name}?`, action: "Rotate token", danger: true }) : confirmAttrs(`A token for ${x.name} is created and shown to you once.`, { title: `Create a token for ${x.name}?`, action: "New token" })}><button class="secondary" type="submit" style="margin:0; height:38px;">${x.key_prefix && !x.key_revoked_at ? "Rotate token" : "New token"}</button></form>
+                        <form method="POST" action="/admin/scim/sources/${x.id}/delete" ${confirmAttrs(`Its token stops working, and the ${x.users} user${x.users === 1 ? "" : "s"} and ${x.groups} group${x.groups === 1 ? "" : "s"} it owns become local: kept, and fully editable here.`, { title: `Remove the source ${x.name}?`, action: "Remove source", danger: true })}>${iconButton("trash", "Remove source", { danger: true, attrs: 'style="width:38px; height:38px;"' })}</form></div>
+                      </td>
+                    </tr>`
+                  )
+                  .join("")}</tbody>
               </table>`
+            : '<p class="muted" style="margin-top:12px;">No sources yet. Add one for each system that will provision in.</p>'
         }
       `)}
       ${cardSection(`
         <h2>Inbound attribute mapping</h2>
-        <p class="muted">FlareID is also a SCIM <em>server</em>: an upstream provisioner (an HR system or another IdP) writes users over <code>/scim/v2</code> with a <code>directory:write</code> API key. Each row rewrites one field with an expression evaluated over the incoming SCIM body &mdash; fields with no row keep the standard mapping. A row whose expression yields nothing leaves the field alone on PATCH but clears it on PUT. These rows are the <code>scim-in</code> channel on <a href="/admin/flows">Flows</a>, where the same engine drives JIT, outbound SCIM, OIDC claims and dynamic-group rules &mdash; the full function list lives there. Use <code>custom.&lt;key&gt;</code> for a custom attribute.</p>
+        <p class="muted">Each row sets one user field from an expression over the incoming SCIM data. Fields without a row use the standard mapping. Use <code>custom.&lt;key&gt;</code> for a custom attribute; the functions you can use are listed on <a href="/admin/flows">Flows</a>.</p>
         <datalist id="scim-map-targets">${USER_MAPPING_TARGETS.map((t) => `<option value="${t}"></option>`).join("")}</datalist>
         <form method="POST" action="/admin/scim/mappings">
           <table>
@@ -4588,54 +5361,51 @@ admin.get("/admin/integrations/scim", async (c) => {
           <div class="form-actions end"><button class="primary" type="submit">Save</button></div>
         </form>
       `)}
-      ${cardSection(`
-        <h2>Field mastering</h2>
-        <p class="muted">Fields mastered by the provisioner are read-only everywhere else: only inbound SCIM writes change them, the user editor shows them without inputs, and the admin API refuses them &mdash; so HR-owned data like job title or department can't drift between syncs.</p>
-        <form method="POST" action="/admin/scim/mastering">
-          <label for="mastered_fields">Mastered fields <span class="muted">(${MASTERING_FIELDS.join(", ")}, or custom.&lt;key&gt;)</span></label>
-          <input type="text" id="mastered_fields" name="mastered_fields" value="${escapeHtml(masteredFields.join(", "))}" placeholder="job_title, department, manager" />
-          <div class="form-actions end"><button class="primary" type="submit">Save</button></div>
-        </form>
-      `)}
-      ${cardSection(`
-        <h2>Sync log</h2>
-        ${codeBlock(scimLog || "No syncs yet.", { id: "scim-log" })}
-      `)}
+      </div>
       `,
-      [{ label: "Admin", href: "/admin" }, INTEGRATIONS_CRUMB, { label: "SCIM provisioning" }]
+      [{ label: "Admin", href: "/admin" }, INTEGRATIONS_CRUMB, { label: "SCIM" }]
     )
   );
 });
 
 admin.get("/admin/integrations/scim/new", async (c) => {
-  const { results: scopeGroups } = await c.env.DB.prepare("SELECT id, name FROM groups ORDER BY name").all<Pick<GroupRow, "id" | "name">>();
-  // Reached from an app's "Set up provisioning" link: the target is stored
-  // linked to that app and shows in its Provisioning card.
+  // An app's provisioning is set up on the app's own Provisioning tab.
   const app = await linkedApp(c.env, c.req.query("app_type"), c.req.query("app_id"));
+  if (app) return c.redirect(`${appEditUrl(app.type, app.id)}?tab=provisioning${c.req.query("error") ? `&error=${encodeURIComponent(c.req.query("error")!)}` : ""}`, 302);
+  const { results: scopeGroups } = await c.env.DB.prepare("SELECT id, name FROM groups ORDER BY name").all<Pick<GroupRow, "id" | "name">>();
   return c.html(
     layout(
       c,
-      "New SCIM target",
+      "New SCIM app",
       `
       ${c.req.query("error") ? `<p class="error">${escapeHtml(c.req.query("error")!)}</p>` : ""}
       ${cardSection(`
-        <p class="sub">Each target is one downstream SCIM server with its own credential, scope and push tuning.${app ? ` This one will be linked to <a href="${appEditUrl(app.type, app.id)}">${escapeHtml(app.name)}</a>.` : ""}</p>
-        <form method="POST" action="/admin/scim/targets">
-          ${app ? `<input type="hidden" name="app_type" value="${app.type}" /><input type="hidden" name="app_id" value="${app.id}" />` : ""}
-          <label for="name">Name</label>
-          <input type="text" id="name" name="name" required placeholder="e.g. Cloudflare Access, Google Workspace" />
+        <p class="sub">A SCIM app receives users and groups from ${escapeHtml(c.get("appName"))} without anyone signing in to it through here. For an app people also sign in to, set provisioning up on that app's Provisioning tab instead.</p>
+        ${scimTargetCreateForm(null, scopeGroups)}
+      `)}
+      `,
+      [{ label: "Admin", href: "/admin" }, APPS_CRUMB, { label: "New SCIM app" }]
+    )
+  );
+});
+
+/** The fields that set up a new outbound SCIM target: for an app (its Provisioning tab) or on its own (a SCIM app). */
+function scimTargetCreateForm(app: { type: "oidc" | "saml"; id: number; name: string } | null, scopeGroups: Pick<GroupRow, "id" | "name">[]): string {
+  return `<form method="POST" action="/admin/scim/targets">
+          ${app ? `<input type="hidden" name="app_type" value="${app.type}" /><input type="hidden" name="app_id" value="${app.id}" /><input type="hidden" name="name" value="${escapeHtml(app.name)}" />` : `<label for="name">Name</label>
+          <input type="text" id="name" name="name" required placeholder="e.g. Cloudflare Access, Google Workspace" />`}
           <div class="field-row">
             <div>
               <label for="endpoint">SCIM endpoint (base URL)</label>
-              <input type="text" id="endpoint" name="endpoint" required placeholder="https://api.cloudflare.com/client/v4/accounts/&lt;account_id&gt;/access/scim" />
+              <input type="text" id="endpoint" name="endpoint" required placeholder="${app ? "https://app.example.com/scim/v2" : "https://api.cloudflare.com/client/v4/accounts/&lt;account_id&gt;/access/scim"}" />
             </div>
             <div>
               <label for="secret">SCIM secret</label>
-              <input type="password" id="secret" name="secret" required autocomplete="new-password" placeholder="Bearer token from the target" />
+              <input type="password" id="secret" name="secret" required autocomplete="new-password" placeholder="Bearer token from the app" />
               <p class="muted" style="margin-top:-6px;">Write-only: it is never shown again after saving.</p>
             </div>
           </div>
-          <label style="font-weight:400;"><input type="checkbox" name="enabled" value="1" checked style="width:auto; display:inline; margin-right:6px;" /> Enabled &mdash; push to this target as soon as it saves</label>
+          <label style="font-weight:400;"><input type="checkbox" name="enabled" value="1" checked style="width:auto; display:inline; margin-right:6px;" /> Enabled &mdash; start pushing as soon as it saves</label>
           <h3 style="margin-top:18px;">Sync scope</h3>
           <label><input type="radio" name="mode" value="all" checked data-hide="scim-scope-groups" style="width:auto; display:inline; margin-right:6px;" /> All groups</label>
           <label><input type="radio" name="mode" value="selected" data-show="scim-scope-groups" style="width:auto; display:inline; margin-right:6px;" /> Specific groups only</label>
@@ -4643,44 +5413,41 @@ admin.get("/admin/integrations/scim/new", async (c) => {
             ${multiSelect("group_ids", scopeGroups.map((g) => ({ id: g.id, label: g.name })), new Set<number>(), "Search groups...")}
           </div>
           <div class="form-actions" style="margin-top:16px;">
-            <button class="primary" type="submit">Create target</button>
-            ${cancelLink(app ? appEditUrl(app.type, app.id) : "/admin/integrations/scim", "Cancel")}
+            <button class="primary" type="submit">${app ? "Turn on provisioning" : "Create SCIM app"}</button>
+            ${app ? "" : cancelLink("/admin/apps", "Cancel")}
           </div>
-        </form>
-      `)}
-      `,
-      app
-        ? [{ label: "Admin", href: "/admin" }, APPS_CRUMB, { label: app.name, href: appEditUrl(app.type, app.id) }, { label: "New SCIM target" }]
-        : [{ label: "Admin", href: "/admin" }, INTEGRATIONS_CRUMB, integrationCrumb("scim"), { label: "New target" }]
-    )
-  );
-});
+        </form>`;
+}
 
-admin.get("/admin/integrations/scim/:id", async (c) => {
-  const target = await getScimTarget(c.env, Number(c.req.param("id")));
-  if (!target) return consoleError(c, "That item doesn't exist any more - it may have been deleted.", 404);
+/**
+ * One outbound SCIM target's settings - connection, scope, tuning, test and
+ * sync - as page content. `inAppPage` is set on an app's Provisioning tab
+ * (the target takes the app's name there); without it, the target stands on
+ * its own as a SCIM app.
+ */
+async function scimTargetPanel(c: Context<{ Bindings: Env }>, target: ScimTarget, inAppPage: boolean): Promise<string> {
   const { results: scopeGroups } = await c.env.DB.prepare("SELECT id, name FROM groups ORDER BY name").all<Pick<GroupRow, "id" | "name">>();
   const app = target.appType && target.appId ? await linkedApp(c.env, target.appType, target.appId) : null;
+  const inApp = inAppPage && !!app;
   const [{ n: pushedUsers }, { n: pushedGroups }, { n: queued }] = await Promise.all([
     c.env.DB.prepare("SELECT COUNT(*) AS n FROM scim_user_links WHERE target_id = ?").bind(target.id).first<{ n: number }>().then((r) => r ?? { n: 0 }),
     c.env.DB.prepare("SELECT COUNT(*) AS n FROM scim_group_links WHERE target_id = ?").bind(target.id).first<{ n: number }>().then((r) => r ?? { n: 0 }),
     c.env.DB.prepare("SELECT COUNT(*) AS n FROM scim_deprovision_queue WHERE target_id = ?").bind(target.id).first<{ n: number }>().then((r) => r ?? { n: 0 }),
   ]);
-  return c.html(
-    layout(
-      c,
-      target.name,
-      `
-      ${c.req.query("saved") ? successBanner("Saved.") : ""}
-      ${c.req.query("error") ? `<p class="error">${escapeHtml(c.req.query("error")!)}</p>` : ""}
+  return `
       <form method="POST" action="/admin/scim/targets/${target.id}">
       ${cardSection(`
         <div class="row between" style="margin:0 0 14px 0; align-items:flex-start;">
           <h2 style="margin:0;">Connection</h2>
           <span class="badge ${target.enabled ? "badge-active" : "badge-disabled"}">${target.enabled ? "Enabled" : "Disabled"}</span>
         </div>
-        <p class="muted">${pushedUsers} user${pushedUsers === 1 ? "" : "s"} and ${pushedGroups} group${pushedGroups === 1 ? "" : "s"} pushed${queued ? `; ${queued} deletion${queued === 1 ? "" : "s"} queued` : ""}.${app ? ` Linked to <a href="${appEditUrl(app.type, app.id)}">${escapeHtml(app.name)}</a>.` : ""} Pushed attributes follow <a href="/admin/flows/edit?channel=scim-out&owner=${target.id}">this target's mappings</a>.</p>
-        <div class="field-row">
+        <p class="muted">${inApp ? `Pushes users and groups to ${escapeHtml(app!.name)} over SCIM. ` : ""}${pushedUsers} user${pushedUsers === 1 ? "" : "s"} and ${pushedGroups} group${pushedGroups === 1 ? "" : "s"} pushed${queued ? `; ${queued} deletion${queued === 1 ? "" : "s"} queued` : ""}.${app && !inApp ? ` Linked to <a href="${appEditUrl(app.type, app.id)}?tab=provisioning">${escapeHtml(app.name)}</a>.` : ""} Pushed attributes follow <a href="/admin/flows/edit?channel=scim-out&owner=${target.id}">this target's mappings</a>.</p>
+        ${
+          inApp
+            ? `<input type="hidden" name="name" value="${escapeHtml(target.name)}" />
+        <label for="endpoint">SCIM endpoint (base URL)</label>
+        <input type="text" id="endpoint" name="endpoint" value="${escapeHtml(target.endpoint)}" placeholder="https://app.example.com/scim/v2" />`
+            : `<div class="field-row">
           <div>
             <label for="name">Name</label>
             <input type="text" id="name" name="name" required value="${escapeHtml(target.name)}" />
@@ -4689,7 +5456,8 @@ admin.get("/admin/integrations/scim/:id", async (c) => {
             <label for="endpoint">SCIM endpoint (base URL)</label>
             <input type="text" id="endpoint" name="endpoint" value="${escapeHtml(target.endpoint)}" placeholder="https://api.cloudflare.com/client/v4/accounts/&lt;account_id&gt;/access/scim" />
           </div>
-        </div>
+        </div>`
+        }
         <div class="field-row">
           <div>
             <label for="secret">SCIM secret</label>
@@ -4735,11 +5503,11 @@ admin.get("/admin/integrations/scim/:id", async (c) => {
         `)}
       </div>
       <div class="form-actions" style="margin:0 0 18px;">
-        ${formButton("Delete", `/admin/scim/targets/${target.id}/delete`, {
+        ${formButton(inApp ? "Remove provisioning" : "Delete", `/admin/scim/targets/${target.id}/delete`, {
           variant: "danger",
-          confirm: confirmAttrs(`Deleting "${target.name}" stops pushing to it and forgets which users and groups were pushed. The objects already created on the SCIM server are left there.`, { title: `Delete the SCIM target "${target.name}"?`, action: "Delete", danger: true }),
+          confirm: confirmAttrs(`This stops pushing to ${inApp ? app!.name : `"${target.name}"`} and forgets which users and groups were pushed. The objects already created there are left in place.`, { title: inApp ? `Remove provisioning from ${app!.name}?` : `Delete the SCIM app "${target.name}"?`, action: inApp ? "Remove provisioning" : "Delete", danger: true }),
         })}
-        ${cancelLink("/admin/integrations/scim")}<button class="primary" type="submit">Save</button>
+        ${cancelLink(inApp ? `${appEditUrl(app!.type, app!.id)}?tab=provisioning` : "/admin/apps")}<button class="primary" type="submit">Save</button>
       </div>
       </form>
 
@@ -4753,11 +5521,44 @@ admin.get("/admin/integrations/scim/:id", async (c) => {
           <div id="scim-status"></div>
           <h3 style="margin-top:18px;">Sync log</h3>
           ${codeBlock((await scimLogTail(c.env)) || "No syncs yet.", { id: "scim-log" })}
+          <p class="muted" style="margin:8px 0 0;">The searchable history of every push is on <a href="/admin/integrations/scim?ldir=client#log">SCIM &rarr; Log</a>.</p>
         `)}
 
       ${scriptTag(SCIM_SCRIPT)}
+  `;
+}
+
+/** A target's console page: its app's Provisioning tab when it is that app's provisioning, else its own page. */
+async function scimTargetHome(env: Env, target: ScimTarget): Promise<string> {
+  if (target.appType && target.appId) {
+    const first = (await listScimTargetsForApp(env, target.appType, target.appId))[0];
+    if (first?.id === target.id) return `${appEditUrl(target.appType, target.appId)}?tab=provisioning`;
+  }
+  return `/admin/integrations/scim/${target.id}`;
+}
+
+admin.get("/admin/integrations/scim/:id", async (c) => {
+  const target = await getScimTarget(c.env, Number(c.req.param("id")));
+  if (!target) return consoleError(c, "That item doesn't exist any more - it may have been deleted.", 404);
+  // An app's provisioning is edited on the app: carry "saved"/"error" along.
+  const home = await scimTargetHome(c.env, target);
+  if (!home.startsWith("/admin/integrations/scim/")) {
+    const q = new URL(c.req.url).searchParams;
+    q.delete("tab");
+    const rest = q.toString();
+    return c.redirect(`${home}${rest ? `&${rest}` : ""}`, 302);
+  }
+  return c.html(
+    layout(
+      c,
+      target.name,
+      `
+      ${c.req.query("saved") ? successBanner("Saved.") : ""}
+      ${c.req.query("error") ? `<p class="error">${escapeHtml(c.req.query("error")!)}</p>` : ""}
+      <p class="muted" style="margin:-6px 0 16px;">A SCIM app: ${escapeHtml(c.get("appName"))} pushes users and groups to it, with no sign-in attached.</p>
+      ${await scimTargetPanel(c, target, false)}
       `,
-      [{ label: "Admin", href: "/admin" }, INTEGRATIONS_CRUMB, integrationCrumb("scim"), { label: target.name }]
+      [{ label: "Admin", href: "/admin" }, APPS_CRUMB, { label: target.name }]
     )
   );
 });
@@ -4883,6 +5684,71 @@ admin.post("/admin/api-keys", async (c) => {
   );
 });
 
+// ---------- Inbound SCIM sources (lib/scim-sources.ts) ----------
+
+/** A source's token, shown once: straight after it is added, or after its token is replaced. */
+function scimTokenPage(c: Context<{ Bindings: Env }>, sourceName: string, token: string, replaced: boolean) {
+  const scimUrl = `${(c.env.ISSUER_URL || new URL(c.req.url).origin).replace(/\/$/, "")}/scim/v2`;
+  return layout(
+    c,
+    replaced ? "New SCIM token" : "SCIM source added",
+    cardSection(`
+      <p class="success">${replaced ? `The token for "${escapeHtml(sourceName)}" was replaced; the old one no longer works.` : `Added the source "${escapeHtml(sourceName)}".`} Give these two values to ${escapeHtml(sourceName)}.</p>
+      ${attrGrid([attrHtml("SCIM base URL", `<code>${escapeHtml(scimUrl)}</code> ${copyButton(scimUrl, "Copy")}`)])}
+      ${secretBlock("Bearer token - copy this now", token)}
+      <p class="muted">It can create, change and remove users and groups, and nothing else. It cannot change anyone who holds an admin role or touch an admin role group.</p>
+      <a href="/admin/integrations/scim#server"><button class="primary" type="button">Continue</button></a>
+    `),
+    [{ label: "Admin", href: "/admin" }, INTEGRATIONS_CRUMB, integrationCrumb("scim"), { label: replaced ? "New token" : "Source added" }]
+  );
+}
+
+/** A source's key carries only permissions its creator holds, like any key. */
+function mayMintScimKey(c: Context<{ Bindings: Env }>): string | null {
+  const mine = c.get("access");
+  const beyond = SCIM_FEED_SCOPES.filter((p) => !mine.isSuper && !grants(mine.perms, p));
+  return beyond.length ? `You cannot create this token: it needs permissions you do not hold (${beyond.join(", ")}).` : null;
+}
+
+admin.post("/admin/scim/sources", async (c) => {
+  const refused = mayMintScimKey(c);
+  if (refused) return consoleError(c, refused, 403);
+  try {
+    const { source, token } = await createScimSource(c.env, String((await c.req.parseBody()).name ?? ""), c.get("user").upn);
+    await logAudit(c.env, c.get("user"), "scim.source_added", source.name, { scopes: SCIM_FEED_SCOPES }, c.req.raw);
+    return c.html(scimTokenPage(c, source.name, token, false));
+  } catch (e) {
+    return c.redirect(`/admin/integrations/scim?error=${encodeURIComponent(e instanceof Error ? e.message : String(e))}#server`, 302);
+  }
+});
+
+admin.post("/admin/scim/sources/:id/rotate", async (c) => {
+  const refused = mayMintScimKey(c);
+  if (refused) return consoleError(c, refused, 403);
+  const made = await rotateScimSourceToken(c.env, Number(c.req.param("id")), c.get("user").upn);
+  if (!made) return consoleError(c, "That item doesn't exist any more - it may have been deleted.", 404);
+  await logAudit(c.env, c.get("user"), "scim.source_token_replaced", made.source.name, undefined, c.req.raw);
+  return c.html(scimTokenPage(c, made.source.name, made.token, true));
+});
+
+admin.post("/admin/scim/sources/:id/delete", async (c) => {
+  const removed = await deleteScimSource(c.env, Number(c.req.param("id")));
+  if (removed) await logAudit(c.env, c.get("user"), "scim.source_removed", removed.name, undefined, c.req.raw);
+  return c.redirect("/admin/integrations/scim?saved=1#server", 302);
+});
+
+/** The authentication policy attached to the built-in group of source-owned accounts (0 = none of its own). */
+admin.post("/admin/scim/sources/:id/policy", async (c) => {
+  const source = await getScimSource(c.env, Number(c.req.param("id")));
+  if (!source) return consoleError(c, "That item doesn't exist any more - it may have been deleted.", 404);
+  const policyId = Number((await c.req.parseBody()).policy_id) || 0;
+  await assertPolicyExists(c.env, policyId || null);
+  await setSourcePolicy(c.env, source, policyId || null);
+  const name = policyId ? (await c.env.DB.prepare("SELECT name FROM auth_policies WHERE id = ?").bind(policyId).first<{ name: string }>())?.name : null;
+  await logAudit(c.env, c.get("user"), "scim.source_policy_changed", source.name, { policy: name ?? "none" }, c.req.raw);
+  return c.redirect("/admin/integrations/scim?saved=1#server", 302);
+});
+
 admin.get("/admin/api-keys/:id/edit", async (c) => {
   const key = await c.env.DB.prepare("SELECT * FROM api_keys WHERE id = ?").bind(Number(c.req.param("id"))).first<ApiKeyRow>();
   if (!key) return consoleError(c, "That item doesn't exist any more - it may have been deleted.", 404);
@@ -4899,7 +5765,7 @@ admin.get("/admin/api-keys/:id/edit", async (c) => {
 
           <label>Permissions</label>
           ${permissionMatrix(new Set(parseScopes(key.scopes)), { roles: await listRoles(c.env) })}
-          <p class="muted" style="margin-top:8px;">Changing permissions takes effect on the key's next request - the token itself stays the same.</p>
+          <p class="muted" style="margin-top:8px;">Changing permissions takes effect on the key's next request - the token itself stays the same. To replace the token, use Roll key on the API keys page.</p>
 
           <div class="form-actions" style="margin-top:16px;">
             <button class="primary" type="submit">Save</button>
@@ -4924,6 +5790,25 @@ admin.post("/admin/api-keys/:id/edit", async (c) => {
   if (requested.length === 0) return consoleError(c, "Choose at least one permission for the key.", 400);
   await updateKey(consoleCtx(c), Number(c.req.param("id")), { name, scopes: requested });
   return c.redirect("/admin/integrations/api-keys?saved=1", 302);
+});
+
+admin.post("/admin/api-keys/:id/roll", async (c) => {
+  const mine = c.get("access");
+  // "*" and the legacy admin scope only from a Super Admin, as when minting.
+  const rolled = await rollKey(consoleCtx(c), Number(c.req.param("id")), (s) => mine.isSuper || [...expand([s])].every((p) => p !== "*" && grants(mine.perms, p)));
+  return c.html(
+    layout(
+      c,
+      "API key rolled",
+      cardSection(`
+        <p class="success">"${escapeHtml(rolled.name)}" has a new value. The previous one no longer works.</p>
+        ${secretBlock("API key - copy this now", rolled.token)}
+        <p class="muted">Send it as <code>Authorization: Bearer &lt;token&gt;</code>. Its name and permissions are unchanged.</p>
+        <a href="/admin/integrations/api-keys"><button class="primary" type="button">Continue</button></a>
+      `),
+      [{ label: "Admin", href: "/admin" }, INTEGRATIONS_CRUMB, integrationCrumb("api-keys"), { label: "API key rolled" }]
+    )
+  );
 });
 
 admin.post("/admin/api-keys/:id/revoke", async (c) => {
@@ -4951,8 +5836,9 @@ async function assignedUserLabels(env: Env, raw: string | null | undefined): Pro
 /** Settings | Access | Policies | Provisioning nav for the two app edit pages. */
 function appTabs(baseUrl: string, active: "settings" | "access" | "policies" | "provisioning"): string {
   const tabs: [string, string][] = [["settings", "Settings"], ["access", "Access"], ["policies", "Policies"], ["provisioning", "Provisioning"]];
-  return `<div class="range-tabs" style="margin-bottom:16px;">${tabs
-    .map(([key, label]) => `<a href="${baseUrl}${key === "settings" ? "" : `?tab=${key}`}" class="${key === active ? "active" : ""}">${label}</a>`)
+  // The same tab bar as the user and group pages; here each tab is its own page load.
+  return `<div class="tabs" role="tablist">${tabs
+    .map(([key, label]) => `<a href="${baseUrl}${key === "settings" ? "" : `?tab=${key}`}" role="tab" aria-selected="${key === active}" class="${key === active ? "active" : ""}">${label}</a>`)
     .join("")}</div>`;
 }
 
@@ -5135,7 +6021,7 @@ admin.get("/admin/clients/:id", async (c) => {
         <div class="form-actions end">${cancelLink(base + "?tab=policies")}<button class="primary" type="submit">Save</button></div>
       </form>`);
   } else if (tab === "provisioning") {
-    body = await appProvisioningCard(c.env, "oidc", id);
+    body = await appProvisioningCard(c, "oidc", id);
   } else {
     body = cardSection(`
       ${oidcEndpointsBlock(c.env, client.client_id)}
@@ -5406,7 +6292,7 @@ admin.get("/admin/saml/:id", async (c) => {
         <div class="form-actions end">${cancelLink(base + "?tab=policies")}<button class="primary" type="submit">Save</button></div>
       </form>`);
   } else if (tab === "provisioning") {
-    body = await appProvisioningCard(c.env, "saml", id);
+    body = await appProvisioningCard(c, "saml", id);
   } else {
     body = `
       ${samlIdpBlock(c.env)}
@@ -5462,12 +6348,13 @@ admin.post("/admin/saml/:id/access", async (c) => {
   const id = Number(c.req.param("id"));
   const sp = await c.env.DB.prepare("SELECT name, entity_id FROM saml_service_providers WHERE id = ?").bind(id).first<{ name: string; entity_id: string }>();
   if (!sp) return consoleError(c, "That item doesn't exist any more - it may have been deleted.", 404);
+  const changed = await trackRow(c.env, "saml_service_providers", id);
   const body = await c.req.parseBody({ all: true });
   const list = (v: unknown) => (Array.isArray(v) ? v : v ? [v] : []).map(Number).filter((n) => Number.isInteger(n) && n > 0);
   await c.env.DB.prepare("UPDATE saml_service_providers SET access_mode = ?, assigned_groups = ?, assigned_users = ?, requestable = ?, updated_at = ? WHERE id = ?")
     .bind(body.access_mode === "everyone" ? "everyone" : "restricted", JSON.stringify(list(body.assigned_group_ids)), JSON.stringify(list(body.assigned_user_ids)), body.requestable ? 1 : 0, new Date().toISOString(), id)
     .run();
-  await logAudit(c.env, c.get("user"), "saml_sp.updated", sp.name, { entity_id: sp.entity_id, fields: "access" }, c.req.raw);
+  await logAudit(c.env, c.get("user"), "saml_sp.updated", sp.name, withChanges({ entity_id: sp.entity_id, fields: "access" }, await changed()), c.req.raw);
   return c.redirect(`/admin/saml/${id}?tab=access&saved=1`, 302);
 });
 
@@ -5478,10 +6365,11 @@ admin.post("/admin/saml/:id/policies", async (c) => {
   const body = await c.req.parseBody();
   const policyId = Number(body.policy_id) > 0 ? Number(body.policy_id) : null;
   await assertPolicyExists(c.env, policyId);
+  const changed = await trackRow(c.env, "saml_service_providers", id);
   await c.env.DB.prepare("UPDATE saml_service_providers SET require_mfa = ?, policy_id = ?, updated_at = ? WHERE id = ?")
     .bind(body.require_mfa ? 1 : 0, policyId, new Date().toISOString(), id)
     .run();
-  await logAudit(c.env, c.get("user"), "saml_sp.updated", sp.name, { entity_id: sp.entity_id, fields: "policies" }, c.req.raw);
+  await logAudit(c.env, c.get("user"), "saml_sp.updated", sp.name, withChanges({ entity_id: sp.entity_id, fields: "policies" }, await changed()), c.req.raw);
   return c.redirect(`/admin/saml/${id}?tab=policies&saved=1`, 302);
 });
 
@@ -5493,6 +6381,7 @@ admin.post("/admin/saml/:id", async (c) => {
   const v = parseSpForm(await c.req.parseBody({ all: true }));
   if (typeof v === "string") return consoleError(c, v, 400);
 
+  const changed = await trackRow(c.env, "saml_service_providers", id);
   await c.env.DB.prepare(
     `UPDATE saml_service_providers SET entity_id = ?, name = ?, acs_urls = ?, default_acs_url = ?, nameid_format = ?, attribute_map = ?, attribute_definitions = ?, sign_response = ?, sign_assertion = ?, want_authn_requests_signed = ?, signing_certs = ?, slo_url = ?, encryption_cert = ?, encrypt_assertions = ?, logo_uri = ?, updated_at = ? WHERE id = ?`
   )
@@ -5500,7 +6389,7 @@ admin.post("/admin/saml/:id", async (c) => {
     .run();
 
   await c.env.DB.prepare("UPDATE saml_service_providers SET subject_id = ? WHERE id = ?").bind(v.subjectId, id).run();
-  await logAudit(c.env, c.get("user"), "saml_sp.updated", v.name, { entity_id: v.entityId }, c.req.raw);
+  await logAudit(c.env, c.get("user"), "saml_sp.updated", v.name, withChanges({ entity_id: v.entityId }, await changed()), c.req.raw);
   return c.redirect(`/admin/saml/${id}?saved=1`, 302);
 });
 
@@ -5946,6 +6835,9 @@ admin.get("/admin/security", async (c) => {
             <div><label><input type="checkbox" name="requireNumber" value="1" ${policy.requireNumber ? "checked" : ""} style="width:auto; display:inline; margin-right:6px;" /> Require number</label></div>
             <div><label><input type="checkbox" name="requireSymbol" value="1" ${policy.requireSymbol ? "checked" : ""} style="width:auto; display:inline; margin-right:6px;" /> Require symbol</label></div>
           </div>
+          <label for="maxAgeDays" style="margin-top:10px;">Maximum password age (days)</label>
+          <input type="number" id="maxAgeDays" name="maxAgeDays" min="0" max="3650" value="${policy.maxAgeDays}" style="max-width:120px;" />
+          <p class="muted" style="margin-top:-8px;">0 = passwords never expire. Otherwise, a password older than this must be changed at the next sign-in that uses it - unless the account is marked <em>Password never expires</em>.</p>
           <div class="form-actions end"><button class="primary" type="submit">Save policy</button></div>
         </form>
       `)}
@@ -6791,6 +7683,7 @@ interface RiskPageExtras {
 async function riskEnginePage(c: Context<{ Bindings: Env }>, s: RiskSettings, x: RiskPageExtras = {}) {
   await ensureRiskGroups(c.env).catch(() => undefined);
   const atRisk = await usersAtRisk(c.env, 200);
+  const watched = await watchlist(c.env);
   const cf = await getCfOne(c.env);
   const sources = await riskSourceStatus(c.env);
   const sel = (name: string, value: string, opts: [string, string][]) => `<select name="${name}" style="margin:0;">${opts.map(([k, l]) => `<option value="${k}"${k === value ? " selected" : ""}>${l}</option>`).join("")}</select>`;
@@ -6805,6 +7698,8 @@ async function riskEnginePage(c: Context<{ Bindings: Env }>, s: RiskSettings, x:
       "Risk engine",
       `
       ${c.req.query("saved") ? successBanner("Saved. Everyone with live risk is being recalculated.") : ""}
+      ${c.req.query("flagged") ? successBanner("Saved.") : ""}
+      ${c.req.query("error") ? `<p class="error">${escapeHtml(c.req.query("error") ?? "")}</p>` : ""}
       ${x.error ? `<p class="error">${escapeHtml(x.error)}</p>` : ""}
       ${cardSection(`
         <h2>How it works</h2>
@@ -6819,6 +7714,37 @@ async function riskEnginePage(c: Context<{ Bindings: Env }>, s: RiskSettings, x:
                 .join("")}</tbody></table>`
             : `<p class="muted">Nobody is at risk right now.</p>`
         }
+      `)}
+      ${cardSection(`
+        <h2>High risk</h2>
+        <p class="muted">People rated High - from the signals below or set by hand. They're in the built-in <em>User Risk: High</em> group (and Medium and Low in theirs), which the risk lists under <a href="/admin/integrations/cf-one">Cloudflare</a> push to Cloudflare. Setting someone here makes them at least High; clearing removes that setting.</p>
+        ${
+          watched.length
+            ? `<table>
+                <thead><tr><th>Person</th><th>Reason</th><th>Source</th><th>Flagged</th><th>Until</th><th></th></tr></thead>
+                <tbody>${watched
+                  .map(
+                    (w) => `<tr>
+                      <td><a href="/admin/users/${w.user_id}">${escapeHtml(w.display_name || w.upn)}</a><br/><span class="muted">${escapeHtml(w.upn)}</span></td>
+                      <td>${escapeHtml(w.reason)}</td>
+                      <td class="muted">${escapeHtml(w.source)}</td>
+                      <td>${ts(w.flagged_at)}</td>
+                      <td class="muted">${w.expires_at ? ts(w.expires_at) : "until cleared"}</td>
+                      <td><form method="POST" action="/admin/security/risk/watch/${w.user_id}/remove"><button class="link-button" type="submit">Clear</button></form></td>
+                    </tr>`
+                  )
+                  .join("")}</tbody>
+              </table>`
+            : '<p class="muted">Nobody is rated High.</p>'
+        }
+        <form method="POST" action="/admin/security/risk/watch" style="margin-top:12px;">
+          <div class="field-row">
+            <div>${remoteMultiSelect("user_id", "/admin/users/lookup", [], "Person to flag...", true)}</div>
+            <div><input type="text" name="reason" placeholder="Reason - shown on the user page" maxlength="300" required /></div>
+            <div><input type="number" name="ttl_hours" min="0" placeholder="Hours (blank = until cleared)" style="width:200px;" /></div>
+          </div>
+          <button class="secondary" type="submit">Set as High risk</button>
+        </form>
       `)}
       <form method="POST" action="/admin/security/risk">
       ${
@@ -7151,7 +8077,7 @@ admin.get("/admin/ip/:ip", async (c) => {
       `)}
       ${cardSection(`
         <h2>Cloudflare</h2>
-        ${!r.cloudflare ? '<p class="muted" style="margin:0;">Connect Cloudflare One to see Cloudflare\'s view of this IP (its network, and whether threat intelligence lists it).</p>' : "error" in r.cloudflare ? err(r.cloudflare) : `<table>
+        ${!r.cloudflare ? '<p class="muted" style="margin:0;">Connect Cloudflare to see Cloudflare\'s view of this IP (its network, and whether threat intelligence lists it).</p>' : "error" in r.cloudflare ? err(r.cloudflare) : `<table>
           ${row("Network", escapeHtml([r.cloudflare.asn, r.cloudflare.network].filter(Boolean).join(" ")))}
           ${row("Type", r.cloudflare.type ? escapeHtml(r.cloudflare.type) : null)}
           ${row("Country", r.cloudflare.country ? escapeHtml(r.cloudflare.country) : null)}
@@ -7172,6 +8098,29 @@ function scenarioFromForm(body: Record<string, string | File | (string | File)[]
   }
   return steps;
 }
+
+// Setting someone High by hand (the High risk card on the Risk engine page).
+admin.post("/admin/security/risk/watch", async (c) => {
+  const body = await c.req.parseBody();
+  const userId = Number(Array.isArray(body.user_id) ? body.user_id[0] : body.user_id);
+  const reason = String(body.reason ?? "").trim().slice(0, 300);
+  const ttl = Math.max(0, Number(body.ttl_hours ?? 0) || 0);
+  if (!userId || !reason) return c.redirect(`/admin/security/risk?error=${encodeURIComponent("Pick a person and give a reason.")}`, 302);
+  await assertMayTouchUser(consoleCtx(c), userId);
+  await flagUser(c.env, userId, reason, "manual", ttl);
+  const upn = (await c.env.DB.prepare("SELECT upn FROM users WHERE id = ?").bind(userId).first<{ upn: string }>())?.upn ?? `#${userId}`;
+  await audit(consoleCtx(c), "cfone.user_flagged", upn, { reason });
+  return c.redirect("/admin/security/risk?flagged=1", 302);
+});
+
+admin.post("/admin/security/risk/watch/:uid/remove", async (c) => {
+  const userId = Number(c.req.param("uid"));
+  await assertMayTouchUser(consoleCtx(c), userId);
+  await unflagUser(c.env, userId);
+  const upn = (await c.env.DB.prepare("SELECT upn FROM users WHERE id = ?").bind(userId).first<{ upn: string }>())?.upn ?? `#${userId}`;
+  await audit(consoleCtx(c), "cfone.user_unflagged", upn);
+  return c.redirect("/admin/security/risk?flagged=1", 302);
+});
 
 admin.get("/admin/security/risk", async (c) => riskEnginePage(c, await getRiskSettings(c.env)));
 
@@ -7203,6 +8152,11 @@ admin.post("/admin/security/risk", async (c) => {
 
 admin.get("/admin/security/policies", async (c) => {
   const [policies, groups, warning] = await Promise.all([listPolicies(c.env), c.env.DB.prepare("SELECT id, name FROM groups ORDER BY name").all<{ id: number; name: string }>(), adminMfaWarning(c.env)]);
+  // The Test tab: one person, the policy they get, and why.
+  const testUpn = (c.req.query("test_upn") ?? "").trim().slice(0, 254);
+  const testUser = testUpn ? await getUserByLoginIdentifier(c.env, testUpn) : null;
+  const explained = testUser ? await explainPolicyFor(c.env, testUser.id) : null;
+  const testNeedsMfa = testUser ? await mfaRequiredFor(c.env, testUser.id) : false;
   const reqLabel = (r: string) => (r === "mfa" ? "Password + second factor (or a passkey)" : "Password (or a passkey)");
   const row = (p: (typeof policies)[number]) => `
     <tr>
@@ -7217,6 +8171,11 @@ admin.get("/admin/security/policies", async (c) => {
       c,
       "Authentication policies",
       `${c.req.query("saved") ? successBanner("Saved.") : ""}
+      <div class="tabs" data-tabs role="tablist">
+        <button type="button" role="tab" data-tab="policies">Policies</button>
+        <button type="button" role="tab" data-tab="test">Test</button>
+      </div>
+      <div data-tab-panel="policies">
       ${cardSection(`
         ${warning}
         <p class="muted" style="margin-top:0;">A policy says what someone must present to sign in. Each person gets the policy of their highest-priority group (lowest number);
@@ -7243,7 +8202,7 @@ admin.get("/admin/security/policies", async (c) => {
                 <option value="low">Deny above low</option>
                 <option value="medium">Deny above medium</option>
               </select>
-              <p class="muted" style="margin:4px 0 0;">Needs the Cloudflare One connection; an unconfigured or failing check does not block sign-in.</p>
+              <p class="muted" style="margin:4px 0 0;">Needs the Cloudflare connection; an unconfigured or failing check does not block sign-in.</p>
             </div>
             <div>
               <label for="p_devcert" style="display:flex; align-items:flex-start; gap:8px; font-weight:500;">
@@ -7256,7 +8215,47 @@ admin.get("/admin/security/policies", async (c) => {
           ${multiSelect("group_ids", groups.results.map((g) => ({ id: g.id, label: g.name })), new Set<number>(), "Search groups...")}
           <div class="form-actions end"><button class="primary" type="submit">Create policy</button></div>
         </form>
-      `)}`,
+      `)}
+      </div>
+      <div data-tab-panel="test">
+      ${cardSection(`
+        <h2>Which policy does a person get?</h2>
+        <p class="muted">Enter someone's sign-in name to see the policy that applies to them and why. When a person is in several groups with policies, only one applies: the policy with the lowest priority number.</p>
+        <form method="GET" action="/admin/security/policies#test" style="margin:0 0 14px;">
+          <div class="inline-action" style="max-width:460px;"><input type="text" name="test_upn" value="${escapeHtml(testUpn)}" placeholder="name@example.com" autocomplete="off" required /><button class="primary" type="submit">Test</button></div>
+        </form>
+        ${
+          !testUpn
+            ? ""
+            : !testUser || !explained
+              ? `<p class="error">Nobody signs in as "${escapeHtml(testUpn)}".</p>`
+              : `<h3><a href="/admin/users/${testUser.id}">${escapeHtml(testUser.display_name)}</a> <span class="muted" style="font-weight:400;">${escapeHtml(testUser.upn)}</span></h3>
+                 <p>${
+                   explained.applied
+                     ? `Policy applied: <strong><a href="/admin/security/policies/${explained.applied.id}">${escapeHtml(explained.applied.name)}</a></strong> &mdash; ${reqLabel(explained.applied.requirement)}.`
+                     : "No policy applies: there is no default policy."
+                 }</p>
+                 <p class="muted">${
+                   explained.byDefault
+                     ? "None of their groups has a policy, so they get the default."
+                     : explained.candidates.length === 1
+                       ? `It comes from ${explained.candidates[0]!.groups.map((g) => `<span class="pill">${escapeHtml(g)}</span>`).join(" ")}, the only one of their groups with a policy.`
+                       : `Their groups carry ${explained.candidates.length} policies. This one has the lowest priority number, so it wins and the others are ignored.`
+                 }</p>
+                 ${
+                   explained.candidates.length
+                     ? `<table><thead><tr><th>Order</th><th>Policy</th><th>Requires</th><th>Through group</th><th>Priority</th><th></th></tr></thead><tbody>${explained.candidates
+                         .map((x, i) => `<tr${i === 0 ? "" : ' style="opacity:.6;"'}><td>${i + 1}</td><td>${escapeHtml(x.policy.name)}</td><td>${reqLabel(x.policy.requirement)}</td><td>${x.groups.map((g) => `<span class="pill">${escapeHtml(g)}</span>`).join(" ")}</td><td>${x.policy.priority}</td><td>${i === 0 ? '<span class="badge badge-active">Applied</span>' : '<span class="badge badge-neutral">Ignored</span>'}</td></tr>`)
+                         .join("")}</tbody></table>`
+                     : ""
+                 }
+                 <p style="margin-top:12px;">Second factor at sign-in: <strong>${testNeedsMfa ? "required" : "not required"}</strong>.${
+                   testNeedsMfa && explained.applied?.requirement !== "mfa" ? (testUser.mfa_required ? " The policy doesn't ask for one, but <em>Require MFA</em> is set on the account." : " The policy doesn't ask for one, but their risk level does.") : ""
+                 }</p>
+                 <p class="muted">Their groups: ${explained.groups.length ? explained.groups.map((g) => `<span class="pill">${escapeHtml(g)}</span>`).join(" ") : "none"}.</p>`
+        }
+      `)}
+      </div>`,
       [{ label: "Admin", href: "/admin" }, SECURITY_CRUMB, { label: "Policies" }]
     )
   );
@@ -7328,7 +8327,7 @@ admin.get("/admin/security/policies/:id", async (c) => {
                 <option value="low" ${p.max_risk === "low" ? "selected" : ""}>Deny above low</option>
                 <option value="medium" ${p.max_risk === "medium" ? "selected" : ""}>Deny above medium</option>
               </select>
-              <p class="muted" style="margin:4px 0 0;">Needs the Cloudflare One connection; an unconfigured or failing check does not block sign-in.</p>
+              <p class="muted" style="margin:4px 0 0;">Needs the Cloudflare connection; an unconfigured or failing check does not block sign-in.</p>
             </div>
             <div>
               <label for="p_devcert" style="display:flex; align-items:flex-start; gap:8px; font-weight:500;">
@@ -7755,39 +8754,42 @@ async function linkedApp(env: Env, appType: unknown, appId: unknown): Promise<{ 
   return app ? { type, id: app.id, name: app.name } : null;
 }
 
-/** The Provisioning card on an app's edit page: the SCIM targets linked to it, and the link to add one. */
-async function appProvisioningCard(env: Env, appType: "oidc" | "saml", appId: number): Promise<string> {
-  const targets = await listScimTargetsForApp(env, appType, appId);
-  return cardSection(`
-    <h2>Provisioning</h2>
-    <p class="muted">SCIM targets that push users and groups to this app's own provisioning endpoint. Standalone targets are managed under Integrations &rarr; SCIM provisioning.</p>
-    ${
-      targets.length === 0
-        ? '<p class="muted">No provisioning is linked to this app yet.</p>'
-        : `<table>
-            <thead><tr><th>Name</th><th>Endpoint</th><th>Status</th></tr></thead>
-            <tbody>
-              ${targets
-                .map(
-                  (t) =>
-                    `<tr><td><a href="/admin/integrations/scim/${t.id}">${escapeHtml(t.name)}</a></td><td><code>${escapeHtml(scimHost(t.endpoint) || "—")}</code></td><td><span class="badge ${t.enabled ? "badge-active" : "badge-disabled"}">${t.enabled ? "Enabled" : "Disabled"}</span></td></tr>`
-                )
-                .join("")}
-            </tbody>
-          </table>`
-    }
-    <div style="margin-top:12px;"><a href="/admin/integrations/scim/new?${new URLSearchParams({ app_type: appType, app_id: String(appId) }).toString()}"><button class="secondary" type="button">Set up provisioning</button></a></div>
-  `);
+/** An app's Provisioning tab: its one SCIM target, set up and edited in place. */
+async function appProvisioningCard(c: Context<{ Bindings: Env }>, appType: "oidc" | "saml", appId: number): Promise<string> {
+  const access = c.get("access")!;
+  if (!access.isSuper && !grants(access.perms, "scim:read")) return cardSection('<h2>Provisioning</h2><p class="muted">Your roles do not cover SCIM provisioning.</p>');
+  const app = await linkedApp(c.env, appType, appId);
+  const [target, ...others] = await listScimTargetsForApp(c.env, appType, appId);
+  const banners = `${c.req.query("error") ? `<p class="error">${escapeHtml(c.req.query("error")!)}</p>` : ""}`;
+  if (!target || !app) {
+    const { results: scopeGroups } = await c.env.DB.prepare("SELECT id, name FROM groups ORDER BY name").all<Pick<GroupRow, "id" | "name">>();
+    return `${banners}${cardSection(`
+      <div class="row between" style="margin:0 0 6px;"><h2 style="margin:0;">Provisioning</h2><span class="badge badge-disabled">Off</span></div>
+      <p class="muted">If ${escapeHtml(app?.name ?? "this app")} accepts SCIM, ${escapeHtml(c.get("appName"))} can create, update and remove its accounts and groups for you. Paste the SCIM endpoint and token the app gives you.</p>
+      ${app ? scimTargetCreateForm(app, scopeGroups) : ""}
+    `)}`;
+  }
+  // One target per app. Any further ones linked before that rule stay reachable.
+  const extra = others.length
+    ? `<p class="muted">Also linked to this app from before: ${others.map((t) => `<a href="/admin/integrations/scim/${t.id}">${escapeHtml(t.name)}</a>`).join(", ")}.</p>`
+    : "";
+  return `${banners}${await scimTargetPanel(c, target, true)}${extra}`;
 }
 
 admin.post("/admin/scim/targets", async (c) => {
   const body = await c.req.parseBody({ all: true });
   const app = await linkedApp(c.env, body.app_type, body.app_id);
-  const linkage = body.app_type || body.app_id ? `&app_type=${encodeURIComponent(String(body.app_type ?? ""))}&app_id=${encodeURIComponent(String(body.app_id ?? ""))}` : "";
   if ((body.app_type || body.app_id) && !app) return c.redirect(`/admin/integrations/scim/new?error=${encodeURIComponent("The app this target would be linked to does not exist.")}`, 302);
+  // One target per app: a second one would have nowhere to be edited.
+  if (app && (await listScimTargetsForApp(c.env, app.type, app.id)).length) {
+    return c.redirect(`${appEditUrl(app.type, app.id)}?tab=provisioning&error=${encodeURIComponent(`${app.name} already has provisioning set up.`)}`, 302);
+  }
+  // An app's target takes the app's name; where another target already has it, a longer one.
+  let name = String(body.name ?? "");
+  if (app && (!name.trim() || (await c.env.DB.prepare("SELECT 1 FROM scim_targets WHERE lower(name) = lower(?)").bind(name.trim()).first()))) name = `${app.name} (${app.type === "oidc" ? "OIDC" : "SAML"} app ${app.id})`;
   try {
     const t = await createScimTarget(c.env, {
-      name: String(body.name ?? ""),
+      name,
       endpoint: String(body.endpoint ?? ""),
       secret: String(body.secret ?? ""),
       scope: scimScopeFrom(body),
@@ -7800,7 +8802,8 @@ admin.post("/admin/scim/targets", async (c) => {
     await logAudit(c.env, c.get("user"), "settings.scim_target_created", t.name, app ? { app: `${app.type}:${app.id}` } : undefined, c.req.raw);
     return c.redirect(scimTargetUrl(t.id, "?saved=1"), 302);
   } catch (e) {
-    return c.redirect(`/admin/integrations/scim/new?error=${encodeURIComponent(e instanceof Error ? e.message : String(e))}${linkage}`, 302);
+    const message = encodeURIComponent(e instanceof Error ? e.message : String(e));
+    return c.redirect(app ? `${appEditUrl(app.type, app.id)}?tab=provisioning&error=${message}` : `/admin/integrations/scim/new?error=${message}`, 302);
   }
 });
 
@@ -7873,7 +8876,8 @@ admin.post("/admin/scim/targets/:id/delete", async (c) => {
   if (!target) return consoleError(c, "That item doesn't exist any more - it may have been deleted.", 404);
   await deleteScimTarget(c.env, id);
   await logAudit(c.env, c.get("user"), "settings.scim_target_deleted", target.name, undefined, c.req.raw);
-  return c.redirect("/admin/integrations/scim?saved=1", 302);
+  const app = target.appType && target.appId ? await linkedApp(c.env, target.appType, target.appId) : null;
+  return c.redirect(app ? `${appEditUrl(app.type, app.id)}?tab=provisioning&saved=1` : "/admin/apps?saved=1", 302);
 });
 
 admin.post("/admin/scim/mappings", async (c) => {
@@ -7895,10 +8899,10 @@ admin.post("/admin/scim/correlation", async (c) => {
   try {
     await setCorrelationKeys(c.env, keys);
   } catch (e) {
-    return c.redirect(`/admin/integrations/scim?error=${encodeURIComponent(e instanceof Error ? e.message : String(e))}`, 302);
+    return c.redirect(`/admin/integrations/scim?error=${encodeURIComponent(e instanceof Error ? e.message : String(e))}#server`, 302);
   }
   await logAudit(c.env, c.get("user"), "settings.scim_correlation_changed", undefined, { keys: keys.map((k) => k.trim()).filter(Boolean) }, c.req.raw);
-  return c.redirect("/admin/integrations/scim?saved=1", 302);
+  return c.redirect("/admin/integrations/scim?saved=1#server", 302);
 });
 
 admin.post("/admin/scim/mastering", async (c) => {
@@ -7907,10 +8911,10 @@ admin.post("/admin/scim/mastering", async (c) => {
   try {
     await setMasteredFields(c.env, fields);
   } catch (e) {
-    return c.redirect(`/admin/integrations/scim?error=${encodeURIComponent(e instanceof Error ? e.message : String(e))}`, 302);
+    return c.redirect(`/admin/integrations/scim?error=${encodeURIComponent(e instanceof Error ? e.message : String(e))}#server`, 302);
   }
   await logAudit(c.env, c.get("user"), "settings.scim_mastering_changed", undefined, { fields: fields.map((f) => f.trim()).filter(Boolean) }, c.req.raw);
-  return c.redirect("/admin/integrations/scim?saved=1", 302);
+  return c.redirect("/admin/integrations/scim?saved=1#server", 302);
 });
 
 /** The target the Test / Sync buttons act on: ?target=N, else the first enabled one. */
@@ -8559,7 +9563,7 @@ admin.get("/admin/audit", async (c) => {
                         ${copyButton(fullEntryJson, "Copy JSON")}
                       </div>
                       <div><span class="muted">User-Agent:</span> ${escapeHtml(e.user_agent ?? "unknown")}</div>
-                      ${e.details ? `<div><span class="muted">Details:</span> <code>${escapeHtml(e.details)}</code></div>` : ""}
+                      ${eventDetailsHtml(e.details)}
                     </div>
                   </td>
                 </tr>`;

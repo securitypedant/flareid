@@ -282,7 +282,7 @@ describe("security questions", () => {
   it("an administrator's MFA reset clears them, in the console and the API; deletion removes them", async () => {
     const { apiKey, adminCookie, rita, qids } = await setup();
     await enrolDirectly(rita, qids);
-    expect(await page(`/admin/users/${rita}`, adminCookie)).toContain("Security questions: enrolled");
+    expect(await page(`/admin/users/${rita}`, adminCookie)).toContain(`action="/admin/users/${rita}/factors/security_questions/reset"`);
     expect((await apiCall("/api/v1/users/rita", { token: apiKey })).body.security_questions_enabled).toBe(true);
     expect((await post(`/admin/users/${rita}/reset-mfa`, {}, adminCookie)).status).toBe(302);
     expect((await userRow(rita)).security_questions_enabled).toBe(0);

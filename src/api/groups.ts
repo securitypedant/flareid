@@ -5,7 +5,7 @@ import { defaultSchemaId, findSchema, getSchemaAttributes, parseCustomAttributes
 import type { GroupRow } from "../lib/types.js";
 import { groupManagers } from "../lib/group-managers.js";
 import { apiCtx, ServiceError } from "../services/context.js";
-import { addGroupManagers, addGroupMembers, bulkAddMembers, bulkSetRequestable, createGroup, deleteGroup, freezeGroup, getGroupById, groupMembers, removeGroupManager, removeGroupMember, updateGroup } from "../services/groups.js";
+import { addGroupManagers, addGroupMembers, bulkAddMembers, bulkSetRequestable, createGroup, deleteGroup, freezeGroup, getGroupById, groupMembers, removeGroupManager, removeGroupMember, updateGroup, setGroupSourceDetached } from "../services/groups.js";
 import { defineRoute, notFound, param, readJson, type ApiContext } from "./openapi.js";
 import { GroupSchema, IdParam, MemberSchema, RuleSchema, StringMap } from "./schemas.js";
 
@@ -126,14 +126,16 @@ defineRoute(
     description:
       "Fields not supplied keep their values. A dynamic group's `rule` can be replaced, but the type cannot change: a static group never becomes dynamic, and a dynamic one becomes static only through POST /api/v1/groups/{id}/freeze. Members are managed with the members endpoints. An admin role group needs `*`.",
     params: IdParam,
-    body: z.object({ name: z.string().optional(), rule: RuleSchema.nullable().optional(), ...GroupWrite }),
+    body: z.object({ name: z.string().optional(), rule: RuleSchema.nullable().optional(), source_detached: z.boolean().optional().openapi({ description: "Detach the group from its inbound SCIM source (its name and members become editable, and the source's writes to it are refused) or attach it again." }), ...GroupWrite }),
     errors: [404, 409],
     response: GroupSchema,
   },
   async (c) => {
     const group = await groupFor(c);
     if (!group) return noGroup(c);
-    const body = await readJson<{ name?: string; description?: string; rule?: unknown; schema_id?: number; schema?: string; attributes?: Record<string, string>; requestable?: boolean; cf_list_sync?: boolean }>(c);
+    const body = await readJson<{ name?: string; description?: string; rule?: unknown; schema_id?: number; schema?: string; attributes?: Record<string, string>; requestable?: boolean; cf_list_sync?: boolean; source_detached?: boolean }>(c);
+    // Detaching first lets the same request then change what the source owned.
+    if (body.source_detached !== undefined) await setGroupSourceDetached(apiCtx(c), group.id, Boolean(body.source_detached));
     if (body.rule !== undefined) {
       if (group.rule && !body.rule) throw new ServiceError(400, `A dynamic group becomes static only through POST /api/v1/groups/${group.id}/freeze, which keeps its current members.`);
       if (!group.rule && body.rule) throw new ServiceError(400, "A static group cannot become dynamic; create a dynamic group instead.");

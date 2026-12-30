@@ -8,6 +8,7 @@ const STRICT: PasswordPolicy = {
   requireLowercase: true,
   requireNumber: true,
   requireSymbol: true,
+  maxAgeDays: 0,
 };
 
 describe("password hashing", () => {

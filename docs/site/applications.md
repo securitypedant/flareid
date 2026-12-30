@@ -13,7 +13,7 @@ Each app's page is split into four tabs:
 - **Settings** — endpoints, credentials and protocol options.
 - **Access** — who may use the app (below).
 - **Policies** — what a sign-in must satisfy to open the app (below).
-- **Provisioning** — the SCIM target that pushes users and groups to the app.
+- **Provisioning** — pushes users and groups to the app over SCIM.
 
 ## Who may use an app (Access tab)
 
@@ -50,4 +50,4 @@ Every app can carry a **Logo URL** (on its page, https only) — the mark shown 
 
 ## Provisioning
 
-Each app's **Provisioning** tab carries its provisioning card. **Set up provisioning** creates a [SCIM target](scim.md) linked to that app, so its users and groups can be pushed to the app's own provisioning endpoint. Directory-wide targets still live under **Integrations → SCIM provisioning**.
+If the app accepts SCIM, its **Provisioning** tab sets that up in place: paste the app's SCIM endpoint and secret, choose which groups to push, and select **Turn on provisioning**. The same tab then holds the scope, tuning, **Test connection** and **Sync all now**. Each app has one provisioning set-up. For a system that only receives users, with no sign-in, add a **SCIM app** from the Applications list instead. See [SCIM provisioning](scim.md).

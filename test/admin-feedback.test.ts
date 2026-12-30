@@ -198,12 +198,12 @@ describe("admin console navigation and pages", () => {
     const summaryHtml = await summary.text();
     expect(summaryHtml).toContain('href="/admin/integrations" class="sub active">Overview');
     expect(summaryHtml).toContain("test-suite"); // the bootstrap helper's admin key
-    expect(summaryHtml).toContain("0 targets"); // SCIM
+    expect(summaryHtml).toContain("0 sources"); // SCIM
 
     for (const [path, title] of [
       ["/admin/integrations/saml", "SAML"],
       ["/admin/integrations/api-keys", "API keys"],
-      ["/admin/integrations/scim", "SCIM provisioning"],
+      ["/admin/integrations/scim", "SCIM"],
     ] as const) {
       const res = await get(path);
       expect(res.status).toBe(200);

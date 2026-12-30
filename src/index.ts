@@ -38,6 +38,7 @@ import { edgeRateLimit } from "./lib/edge-limit.js";
 import { recordRequestMetrics } from "./lib/metrics.js";
 import { scheduledEnv, withResolvedIssuer } from "./lib/issuer.js";
 import { isSetupCompleted } from "./lib/settings.js";
+import { expireDueAccounts } from "./lib/account-lifetime.js";
 import { setup } from "./routes/setup.js";
 
 const app = new Hono<{ Bindings: Env }>();
@@ -213,6 +214,13 @@ export default {
       purgeExpiredState(env).then(
         (removed) => console.log(JSON.stringify({ event: "cleanup", removed })),
         (err) => console.error(JSON.stringify({ event: "cleanup_failed", error: String(err) }))
+      )
+    );
+    // Accounts whose active period ended without anyone looking them up.
+    ctx.waitUntil(
+      expireDueAccounts(env).then(
+        (ended) => ended > 0 && console.log(JSON.stringify({ event: "accounts_expired", ended })),
+        (err) => console.error(JSON.stringify({ event: "account_expiry_failed", error: String(err) }))
       )
     );
     // Retired signing keys past their RETIRED_PUBLISH_HOURS window. Separate from

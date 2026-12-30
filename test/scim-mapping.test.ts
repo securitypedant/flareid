@@ -234,7 +234,10 @@ describe("field mastering", () => {
     expect(patch.body.error?.message ?? JSON.stringify(patch.body)).toContain("mastered");
 
     expect((await apiCall("/api/v1/users/hr1", { token: apiKey, method: "PATCH", body: { emails: [{ value: "new@horizon.test", primary: true }] } })).status).toBe(400);
-    expect((await apiCall("/api/v1/users/hr1", { token: apiKey, method: "PATCH", body: { family_name: "R2" } })).status).toBe(200);
+    // The source wrote the family name too, so it owns that as well (lib/scim-sources.ts);
+    // what it never sent stays the administrator's.
+    expect((await apiCall("/api/v1/users/hr1", { token: apiKey, method: "PATCH", body: { family_name: "R2" } })).status).toBe(400);
+    expect((await apiCall("/api/v1/users/hr1", { token: apiKey, method: "PATCH", body: { must_change_password: true } })).status).toBe(200);
 
     // Inbound SCIM is the master: its writes land.
     const updated = await scim(apiKey, `/Users/${created.body.id}`, "PUT", { userName: "hr1@horizon.test", name: { givenName: "Mastered", familyName: "R" }, title: "Senior Analyst", [ENT]: { department: "SecOps" } });
@@ -266,7 +269,9 @@ describe("field mastering", () => {
     const cookie = (await createSession(env, adminId, ["pwd", "mfa"], new Request(BASE))).setCookie.split(";")[0]!;
 
     const page = await (await SELF.fetch(`${BASE}/admin/users/${target.id}`, { headers: { Cookie: cookie } })).text();
-    expect(page).toContain("mastered by provisioning");
+    // Owned fields are labelled with the source that wrote them (the API key's name).
+    expect(page).toContain("(from test-suite)");
+    expect(page).toContain("Provisioned by test-suite");
 
     // A save from a mastered form (disabled fields don't post) keeps the values.
     const post = await SELF.fetch(`${BASE}/admin/users/${target.id}`, {
@@ -277,7 +282,8 @@ describe("field mastering", () => {
     });
     expect(post.status).toBe(302);
     const row = await env.DB.prepare("SELECT given_name, family_name, email FROM users WHERE id = ?").bind(target.id).first<{ given_name: string; family_name: string; email: string }>();
-    expect(row).toEqual({ given_name: "Original", family_name: "Renamed", email: "hr2@horizon.test" });
+    // Everything the source wrote is kept - the family name it sent included.
+    expect(row).toEqual({ given_name: "Original", family_name: "Person", email: "hr2@horizon.test" });
   });
 
   it("a mastered self-service attribute disappears from the account editor", async () => {

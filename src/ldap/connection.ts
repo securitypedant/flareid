@@ -597,7 +597,7 @@ async function handlePasswordModify(args: {
   const { hash, salt, iterations } = await timed(deps.env, "auth.hash", hashPassword(newPw, deps.env));
   const now = new Date().toISOString();
   await deps.env.DB.batch([
-    deps.env.DB.prepare("UPDATE users SET password_hash = ?, password_salt = ?, password_iterations = ?, updated_at = ? WHERE id = ?").bind(hash, salt, iterations, now, user.id),
+    deps.env.DB.prepare("UPDATE users SET password_hash = ?, password_salt = ?, password_iterations = ?, updated_at = ?, must_change_password = 0, password_changed_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ?").bind(hash, salt, iterations, now, user.id),
     deps.env.DB.prepare("UPDATE sessions SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL").bind(now, user.id),
     deps.env.DB.prepare("DELETE FROM webauthn_credentials WHERE user_id = ?").bind(user.id),
   ]);

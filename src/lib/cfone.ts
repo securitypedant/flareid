@@ -515,6 +515,63 @@ interface CfAccessApp {
   type?: string;
   domain?: string;
   self_hosted_domains?: string[];
+  /**
+   * The newer shape: every public hostname and private address the app covers
+   * - or a Worker itself (`worker` / `preview_worker` with a `worker_id`),
+   * which Access then protects on every hostname the Worker answers on.
+   */
+  destinations?: { type?: string; uri?: string; worker_id?: string }[];
+}
+
+/** The Worker an Access app protects directly, when it names one rather than a hostname. */
+function accessAppWorkerId(a: Pick<CfAccessApp, "destinations">): string {
+  return a.destinations?.find((d) => (d.type === "worker" || d.type === "preview_worker") && d.worker_id)?.worker_id ?? "";
+}
+
+/**
+ * Where each of these Workers can be opened: its first Custom Domain, else
+ * its workers.dev address when that is switched on. Needs Workers Metadata
+ * Read on the connection; without it (or on any failure) the result is just
+ * empty and those apps keep no launch link - the sync itself never fails.
+ */
+async function workerHostnames(env: Env, config: CfOneConfig, workerIds: string[]): Promise<Map<string, string>> {
+  const out = new Map<string, string>();
+  if (!workerIds.length) return out;
+  const acct = `/accounts/${config.accountId}`;
+  const get = async <T>(path: string): Promise<T | null> => {
+    try {
+      return ((await cfApi(env, config, path)).result as T | undefined) ?? null;
+    } catch {
+      return null;
+    }
+  };
+  // worker_id is the Worker's id, not its name: the script list carries both.
+  const scripts = (await get<{ id?: string; tag?: string }[]>(`${acct}/workers/scripts`)) ?? [];
+  const nameByWorkerId = new Map(scripts.filter((sc) => sc.id && sc.tag).map((sc) => [sc.tag!, sc.id!]));
+  const domains = (await get<{ hostname?: string; service?: string; enabled?: boolean }[]>(`${acct}/workers/domains`)) ?? [];
+  const account = await get<{ subdomain?: string }>(`${acct}/workers/subdomain`);
+  for (const id of new Set(workerIds)) {
+    const name = nameByWorkerId.get(id) ?? (await get<{ name?: string }>(`${acct}/workers/workers/${encodeURIComponent(id)}`))?.name ?? "";
+    if (!name) continue;
+    const custom = domains.find((d) => d.service === name && d.enabled !== false && d.hostname)?.hostname;
+    if (custom) {
+      out.set(id, custom);
+      continue;
+    }
+    if (!account?.subdomain) continue;
+    const dev = await get<{ enabled?: boolean }>(`${acct}/workers/scripts/${encodeURIComponent(name)}/subdomain`);
+    if (dev?.enabled) out.set(id, `${name}.${account.subdomain}.workers.dev`);
+  }
+  return out;
+}
+
+/**
+ * Where an Access app is reached, for its launch link: the first self-hosted
+ * domain, else its first public destination (apps defined with destinations
+ * carry no `domain`), else `domain`. "" when it has none (SSH, MCP servers).
+ */
+export function accessAppHostname(a: Pick<CfAccessApp, "domain" | "self_hosted_domains" | "destinations">): string {
+  return a.self_hosted_domains?.find(Boolean) ?? a.destinations?.find((d) => (d.type ?? "public") === "public" && d.uri)?.uri ?? a.domain ?? "";
 }
 
 /** A policy/group selector rule: only the shapes that name a group claim matter. */
@@ -599,6 +656,10 @@ export async function syncAccessApps(env: Env, config: CfOneConfig): Promise<{ s
     })
   );
 
+  // Apps that protect a Worker carry no hostname of their own: ask Cloudflare where the Worker lives.
+  const workerHosts = await workerHostnames(env, config, apps.filter((a) => !accessAppHostname(a)).map(accessAppWorkerId).filter(Boolean));
+  const hostnameOf = (a: CfAccessApp) => accessAppHostname(a) || workerHosts.get(accessAppWorkerId(a)) || "";
+
   const t = new Date().toISOString();
   const existing = await listAccessApps(env);
   const liveIds = new Set(apps.map((a) => a.id));
@@ -608,7 +669,7 @@ export async function syncAccessApps(env: Env, config: CfOneConfig): Promise<{ s
       env.DB.prepare(
         `INSERT INTO cf_access_apps (cf_app_id, name, type, hostname, grant_hint, synced_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(cf_app_id) DO UPDATE SET name = excluded.name, type = excluded.type, hostname = excluded.hostname, grant_hint = excluded.grant_hint, synced_at = excluded.synced_at, updated_at = excluded.updated_at`
-      ).bind(a.id, a.name ?? "", a.type ?? "", a.self_hosted_domains?.[0] ?? a.domain ?? "", JSON.stringify(hintsByCfId.get(a.id) ?? []), t, t)
+      ).bind(a.id, a.name ?? "", a.type ?? "", hostnameOf(a), JSON.stringify(hintsByCfId.get(a.id) ?? []), t, t)
     ),
     ...gone.flatMap((r) => [
       env.DB.prepare("DELETE FROM access_requests WHERE target_type = 'cfapp' AND target_id = ?").bind(r.id),

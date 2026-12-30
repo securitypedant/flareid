@@ -21,6 +21,8 @@ To create a key:
 
 You can change a key's permissions later, or revoke it, from the same page.
 
+To replace a key's value, select **Roll key** on its row. The key keeps its name and permissions and gets a new value, shown once. The old value stops working immediately, so update whatever uses it straight away. Over the API, that's `POST /api/v1/api-keys/{id}/roll`.
+
 ## Permissions
 
 Keys use the same permissions as [admin roles](roles.md): read or write for each area, such as `users:write` or `audit:read`, or `*` for everything. Each operation in the reference shows the permission it needs.

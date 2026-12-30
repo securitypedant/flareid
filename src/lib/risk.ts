@@ -216,7 +216,7 @@ export const SIGNALS: SignalDef[] = [
   {
     key: "cloudflare_risk",
     label: "Cloudflare Zero Trust risk",
-    description: "Cloudflare's own risk level for this person, mapped to a floor below. Needs the Cloudflare One connection.",
+    description: "Cloudflare's own risk level for this person, mapped to a floor below. Needs the Cloudflare connection.",
     source: "Cloudflare",
     params: [],
     defaults: off(0),
@@ -224,7 +224,7 @@ export const SIGNALS: SignalDef[] = [
   {
     key: "ip_reputation",
     label: "Risky IP address",
-    description: "Cloudflare's threat intelligence lists the sign-in IP as risky: an anonymiser, botnet, malware or similar. Needs the Cloudflare One connection with Intel Read.",
+    description: "Cloudflare's threat intelligence lists the sign-in IP as risky: an anonymiser, botnet, malware or similar. Needs the Cloudflare connection with Intel Read.",
     source: "Cloudflare",
     params: [],
     defaults: off(30),
@@ -510,7 +510,7 @@ export async function ensureRiskGroups(env: Env): Promise<Record<RatedLevel, num
     const system = `risk:${l}`;
     let row = await env.DB.prepare("SELECT id FROM groups WHERE system = ?").bind(system).first<{ id: number }>();
     if (!row) {
-      await env.DB.prepare("INSERT INTO groups (name, description, system) VALUES (?, ?, ?) ON CONFLICT(name) DO NOTHING")
+      await env.DB.prepare("INSERT INTO groups (name, description, system, builtin) VALUES (?, ?, ?, 1) ON CONFLICT(name) DO NOTHING")
         .bind(RISK_GROUPS[l], `People the risk engine rates ${levelLabel(l)}. Membership follows the engine; set a person's risk on their page.`, system)
         .run();
       row = await env.DB.prepare("SELECT id FROM groups WHERE system = ?").bind(system).first<{ id: number }>();

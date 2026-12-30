@@ -22,12 +22,16 @@ A policy governs two things:
 - **FlareID sign-in** — the built-in application everyone can log in to (the console and My account). Each person's policy resolves from their groups and the default.
 - **Applications** — an app can bind a policy on its **Policies** tab (Applications → app → Policies). Signing in to that app then must satisfy the policy: a *second factor* requirement steps the session up, while a device-certificate or risk condition denies the sign-in outright. Bound apps appear in each policy's **Applies to** column next to its groups.
 
+### Test which policy someone gets
+
+Only one policy applies to a person: among the policies on their groups, the one with the lowest priority number; with none, the default. On **Security → Policies → Test**, enter a sign-in name to see the policy applied, the groups that brought each candidate, and whether a second factor is required.
+
 ### Create a policy
 
 1. Go to **Security → Policies**.
 2. Under **New policy**, enter a name and choose what it **Requires**.
 3. Set a **Priority** (lower wins) and pick the groups it applies to.
-4. Optionally, with [Cloudflare One](cloudflare-one.md#sign-in-checks) connected, set a **Cloudflare risk cap** or **Require a WARP device certificate**.
+4. Optionally, with [Cloudflare](cloudflare-one.md#sign-in-checks) connected, set a **Cloudflare risk cap** or **Require a WARP device certificate**.
 5. Select **Create policy**.
 
 > The Policies page warns you while any administrator can sign in with a password alone.

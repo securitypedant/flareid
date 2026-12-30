@@ -316,7 +316,7 @@ describe("email one-time codes", () => {
     await factor(email, adminCookie, "email_otp", true);
     await enrolDirectly(rita);
 
-    expect(await (await call(email, `/admin/users/${rita}`, { headers: { Cookie: adminCookie } })).text()).toContain("Email codes: enrolled");
+    expect(await (await call(email, `/admin/users/${rita}`, { headers: { Cookie: adminCookie } })).text()).toContain(`action="/admin/users/${rita}/factors/email_otp/reset"`);
     expect((await apiCall("/api/v1/users/rita", { token: apiKey })).body.email_otp_enabled).toBe(true);
     expect((await post(email, `/admin/users/${rita}/reset-mfa`, {}, adminCookie)).status).toBe(302);
     expect((await userRow(rita)).email_otp_enabled).toBe(0);

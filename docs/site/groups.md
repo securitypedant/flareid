@@ -17,8 +17,16 @@ Groups are flat: a group can't contain another group.
 
 1. Go to **Groups → + New group**.
 2. Enter a name and description, and choose **Static** or **Dynamic**.
-3. For a dynamic group, add one or more rule conditions. A person must match all of them.
+3. For a dynamic group, add one or more rule conditions. A person must match all of them. Each condition compares an attribute with a value (**=** or **!=**), or is an **expr** written in the [expression language](mappings.md#dynamic-groups), such as `startsWith(department, "eng")`.
 4. For a static group, add members.
+
+## A group's page
+
+A group's page has three tabs:
+
+- **Details**: name, description, attributes and managers.
+- **Membership**: the rule (dynamic) or the members (static), with search, add and remove.
+- **Log**: the group's change history, including who was added or removed, searchable and paged.
 
 ## Group managers
 
@@ -32,8 +40,14 @@ Managers can add and remove members and answer membership requests from **My acc
 
 ## Built-in groups
 
-- **Super Admins**: full control of the admin console. Membership is always set by hand.
-- **User Risk: High**, **User Risk: Medium** and **User Risk: Low**: people the [risk engine](risk.md) rates at each level. Maintained automatically.
+A group pushed by an [inbound SCIM source](scim.md#inbound-scim-server) keeps the name and members the source gave it; you can add and remove other people, or **Detach** it to make it local.
+
+Built-in groups show the type **Built-in** and can't be deleted.
+
+- **Super Admins**, **Directory Admins**, **Application Admins** and **Auditors**: the groups that grant the built-in [admin roles](roles.md). Otherwise ordinary static groups: you add and remove members by hand. Super Admins has full control of the admin console.
+- **SCIM-provisioned users**: every account owned by an inbound SCIM source. Maintained automatically; attach an authentication policy to it to cover them all.
+- **SCIM source: \<name\>**: the accounts one inbound SCIM source owns. Maintained automatically; the source's sign-in policy, set on the SCIM page, is attached to it.
+- **User Risk: High**, **User Risk: Medium** and **User Risk: Low**: people the [risk engine](risk.md) rates at each level. Maintained automatically, so members can't be edited by hand.
 
 ## Bulk actions
 

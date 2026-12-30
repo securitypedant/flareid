@@ -157,11 +157,16 @@ describe("POST /api/v1/integrations/cloudflare-one/access-login", () => {
     expect(first.status).toBe(200);
     expect(first.body).toMatchObject({ created: true, idp_id: "idp-1", scim: "configured" });
     const sent = calls.find((c) => c.method === "POST" && c.url.pathname.endsWith("/identity_providers"))!.body;
+    // Cloudflare refuses group_member_deprovision with automatic identity updates.
+    expect(sent.scim_config).toMatchObject({ enabled: true, identity_update_behavior: "automatic", group_member_deprovision: false });
     expect(sent).toMatchObject({ type: "oidc", config: { client_id: first.body.client_id, auth_url: `${BASE}/authorize`, token_url: `${BASE}/token`, certs_url: `${BASE}/jwks.json` }, scim_config: { enabled: true } });
     const client = await env.DB.prepare("SELECT redirect_uris, client_secret_hash FROM oauth_clients WHERE client_id = ?").bind(first.body.client_id).first<{ redirect_uris: string; client_secret_hash: string }>();
     expect(JSON.parse(client!.redirect_uris)).toEqual(["https://lab.cloudflareaccess.com/cdn-cgi/access/callback"]);
-    const target = await env.DB.prepare("SELECT endpoint FROM scim_targets WHERE name = 'Cloudflare Access'").first<{ endpoint: string }>();
+    const target = await env.DB.prepare("SELECT endpoint, app_type, app_id FROM scim_targets WHERE name = 'Cloudflare Access'").first<{ endpoint: string; app_type: string | null; app_id: number | null }>();
     expect(target?.endpoint).toBe("https://scim.test/scim/v2");
+    // The target is that client's provisioning, not a second app of the same name.
+    const clientRow = await env.DB.prepare("SELECT id FROM oauth_clients WHERE client_id = ?").bind(first.body.client_id).first<{ id: number }>();
+    expect(target).toMatchObject({ app_type: "oidc", app_id: clientRow!.id });
 
     const second = await apiCall("/api/v1/integrations/cloudflare-one/access-login", { token: apiKey, body: {} });
     expect(second.body).toMatchObject({ created: false, idp_id: "idp-1", client_id: first.body.client_id, scim: "kept" });

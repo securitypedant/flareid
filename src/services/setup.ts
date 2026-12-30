@@ -168,6 +168,7 @@ export async function runSetup(ctx: ServiceCtx, body: SetupInput, via: "api" | "
       requireLowercase: Boolean(p.requireLowercase),
       requireNumber: Boolean(p.requireNumber),
       requireSymbol: Boolean(p.requireSymbol),
+      maxAgeDays: Math.min(3650, Math.max(0, Math.floor(Number((p as { maxAgeDays?: unknown }).maxAgeDays) || 0))),
     });
     applied.push("password_policy");
   }

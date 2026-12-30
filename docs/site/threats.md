@@ -22,7 +22,7 @@ Click any IP, on the Threats page or in an entry on the [Log](monitoring.md#audi
 - **What FlareID saw** in the last 30 days: failures and successes by service, the accounts it tried, and who signed in from it.
 - **Reverse DNS**, with whether the name resolves back to the address. Anyone can publish a reverse DNS name, so only a forward-confirmed one means much.
 - **Whois** through RDAP: the network, its range, owner, country and abuse contact.
-- **Cloudflare**, when [Cloudflare One](cloudflare-one.md) is connected: the network (ASN), its type (for example a hosting provider), and whether Cloudflare's threat intelligence lists the IP.
+- **Cloudflare**, when [Cloudflare](cloudflare-one.md) is connected: the network (ASN), its type (for example a hosting provider), and whether Cloudflare's threat intelligence lists the IP.
 
 Lookups are cached for a day.
 

@@ -13,7 +13,7 @@ import { applyCatalogEntry } from "../services/apps.js";
 import { catalogIconUrl, catalogValuePlaceholders, getCatalogEntry, listCatalog, renderInstructions, type CatalogEntry } from "../lib/catalog.js";
 import { auditActor } from "../lib/api-auth.js";
 import { logAudit } from "../lib/audit.js";
-import { removeDomain, revokeKey, updateKey } from "../services/platform.js";
+import { removeDomain, revokeKey, rollKey, updateKey } from "../services/platform.js";
 import { AnyObject, badRequest, defineRoute, forbidden, notFound, param, readJson, type ApiContext } from "./openapi.js";
 import { ClientSchema, IdParam, ServiceProviderSchema } from "./schemas.js";
 
@@ -256,7 +256,7 @@ defineRoute(
   {
     method: "patch", path: "/api/v1/api-keys/{id}", tag: "API keys", permission: "api_keys:write",
     summary: "Rename an API key or change its permissions",
-    description: "Takes effect on the key's next request. The token itself never changes - rotate by revoking and minting a new one. Revoked keys are read-only.",
+    description: "Takes effect on the key's next request. The token itself does not change - see the roll operation for that. Revoked keys are read-only.",
     params: IdParam,
     body: z.object({ name: z.string(), scopes: z.array(z.string()) }),
     errors: [400, 404, 409],
@@ -277,6 +277,23 @@ defineRoute(
     if (beyond.length) return forbidden(c, `This token cannot grant scopes it does not hold: ${beyond.join(", ")}.`);
     await updateKey(apiCtx(c), Number(param(c, "id")), { name, scopes: requested });
     return c.json({ ok: true });
+  }
+);
+
+defineRoute(
+  {
+    method: "post", path: "/api/v1/api-keys/{id}/roll", tag: "API keys", permission: "api_keys:write",
+    summary: "Roll an API key",
+    description: "Gives the key a new value, returned once. Its id, name, permissions and expiry stay; the old value stops working immediately. The caller must hold every scope the key carries. A key can roll itself.",
+    params: IdParam,
+    response: z.object({ ok: z.literal(true), id: z.number(), name: z.string(), token: z.string() }),
+    errors: [403, 404, 409],
+  },
+  async (c) => {
+    const actor = c.get("apiActor");
+    const id = Number(param(c, "id"));
+    const rolled = await rollKey(apiCtx(c), id, (s) => hasScope(actor.scopes, s));
+    return c.json({ ok: true, id, name: rolled.name, token: rolled.token });
   }
 );
 

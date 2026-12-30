@@ -4,6 +4,117 @@ Notable changes to FlareID. This project follows [semantic
 versioning](https://semver.org/) from v1.0.0 onward; until then, minor versions
 may break things.
 
+## [4.27.7] - 2026-12-29
+
+### Added
+- **Roll an API key.** Each live key on Integrations → API keys has a Roll
+  key button: the key keeps its id, name, permissions and expiry and gets a
+  new value, shown once; the old value stops working at once. Also
+  `POST /api/v1/api-keys/{id}/roll`. As with minting, you can only roll a
+  key whose permissions you hold. The "+ New key" style buttons beside a
+  page's intro no longer wrap.
+- **Source-owned accounts read as read-only.** Fields that cannot be edited
+  are greyed out with a dashed border; the sign-in name is always the
+  source's on an owned account; the Groups tab lists the memberships the
+  source set separately and locked. The Save bar on the user and group pages
+  lines up with the cards, and the account-status controls sit on one row.
+- **A sign-in policy per inbound SCIM source.** Each source in the Sources
+  table picks its own authentication policy, attached to a built-in group of
+  that source's accounts (**SCIM source: <name>**). This replaces the single
+  policy for all provisioned accounts on the Server tab.
+- **Delete in the bulk actions** on the users and groups lists, with its own
+  confirmation; what cannot be deleted (your own account, built-in or
+  source-owned groups) is skipped and named. The action bar is always shown
+  on both lists, and a remembered selection now drops anything deleted since.
+- **Outbound SCIM is set up on the application.** An OIDC or SAML app's
+  Provisioning tab now holds its whole SCIM set-up - endpoint, secret, scope,
+  tuning, test and sync - edited in place, one per app. A target with no
+  sign-in attached is a **SCIM app** in the Applications list (**New SCIM
+  app**), and the list gains a Provisioning column and a "SCIM only" filter.
+  The SCIM page drops its Client tab and covers inbound provisioning and the
+  log. Existing targets keep working and appear in their new place.
+  "Set it up for me" on the Cloudflare page links the Cloudflare Access
+  target to the Cloudflare Access client, so it is that app's provisioning.
+- **SCIM page: a Log tab.** The sync log moves off the Client tab into its
+  own tab covering both directions, with a search and filters for client or
+  server and for one inbound source. Entries written by a source now record
+  which source wrote them.
+- **Sign-in options on each account** (user page, Security): *User must
+  change password at next sign-in*, *User cannot reset password*, *Password
+  never expires* and *Require MFA*. Also on `PATCH /api/v1/users/{username}`.
+- **Maximum password age** in the password policy (`maxAgeDays`; 0 = never).
+  A password older than it must be changed at the next sign-in that uses it.
+- **Activate user page** after creating someone: one card for the password,
+  the Active switch and the first-sign-in options.
+- **Display name** on accounts: first and last name unless you enter
+  something else.
+- **Phone numbers** are added one per row with a country code, a number
+  formatted for that country, and a type; email addresses have a type list
+  and a single primary.
+- **Inbound SCIM sources.** Each upstream system that provisions in is a
+  named source with its own token (SCIM → Server). A source owns what it
+  writes: those account fields, its groups and the members it placed are
+  read-only here. Users and groups can be filtered by source, and detached
+  to make them local, after which the source's writes are refused.
+- **Account lifetime.** Any account can be active until a set time (6
+  hours to 7 days, or a date and time); then it goes inactive and its
+  sessions end. An administrator's activation stands against a source's
+  "inactive" until it ends. `active_until` on the user API.
+- **SCIM-provisioned users** built-in group, with a policy picker on the
+  SCIM Server tab, and a **Test** tab on Authentication policies showing
+  which policy a person gets and why.
+- **Tabs on the user page**: Identity, Groups, Security and Logs. Logs is
+  new: the person's sign-in history and every log entry about or by them.
+- **Bulk actions on the Users list**: activate, deactivate, require a
+  password change, sign out, or add everyone ticked to a group.
+- **Tabs on the group page**: Details, Membership and Log (the group's
+  change history, which now names who was added or removed by a save).
+- **Reset one second factor** from a person's Security tab, which lists
+  each factor and every passkey.
+- **The log records what changed.** Updates to users, groups, OIDC clients,
+  SAML service providers and the password policy carry each changed field
+  with its old and new value (never credentials), shown as a table when the
+  entry is opened.
+- Editing a user or group asks before leaving with unsaved changes, and
+  keeps Save, Cancel and Delete at the bottom of the window.
+- **Built-in group type** for the four admin role groups and the three risk
+  groups: they can't be deleted.
+- Access applications on the Cloudflare One page are searchable and paged.
+
+### Changed
+- **Field mastering** is gone from the SCIM page: ownership now follows what
+  each source actually writes, per account. The API setting still works.
+- **SCIM provisioning** is called **SCIM** in the menu.
+- The **Cloudflare One** integration is now called **Cloudflare**.
+- Cloudflare Access applications mapped to a group appear on the
+  Applications list. On the launchpad, the Cloudflare Access client opens
+  the App Launcher, and an app with no web address says so.
+- The top bar marks the page you are on.
+- The Cloudflare and SCIM integration pages are tabbed: Connection, List
+  sync and Access applications; Client and Server.
+- An Access application that protects a Worker directly gets its launch
+  link from the Worker's Custom Domain or workers.dev address. This needs
+  the **Workers: Metadata Read** scope on the Cloudflare OAuth client.
+- Changing the schema while adding a user keeps what was typed.
+- The dynamic group rule builder lists every attribute without a schema
+  picker, keeps the attribute picker for **expr** conditions, and links the
+  expression language.
+- The High risk card moved from Cloudflare One to Security → Risk engine;
+  Risk engine and Threats are highlighted in the menu when open.
+- Cloudflare One: the Sign in to Zero Trust card matches the others, and
+  the Zero Trust account card has its own Save button.
+
+### Fixed
+- **Signing out ended on Cloudflare Access's "Invalid redirect URL" page**
+  when *Sign people out of Cloudflare Access too* was on and FlareID's
+  hostname was not an Access application. FlareID now asks Access whether it
+  will come back first; when it won't, sign-out stays on FlareID and ends
+  the Access session from a hidden frame instead.
+- **Set it up for me (Sign in to Zero Trust) failed** with "group member
+  deprovision cannot be set with automatic identity update". FlareID no
+  longer asks Cloudflare for both: with automatic identity updates a group
+  change already reaches the person's Zero Trust identity.
+
 ## [4.27.6] - 2026-12-26
 
 ### Fixed

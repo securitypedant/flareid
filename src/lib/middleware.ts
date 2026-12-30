@@ -1,3 +1,4 @@
+import { PASSWORD_CHANGE_PATH, passwordChangeHolds } from "./password-state.js";
 import { errorPage, safeBackHref } from "./html.js";
 import { grants } from "./permissions.js";
 import { accessFor, canAccess, type Access } from "./admin-roles.js";
@@ -73,6 +74,11 @@ export async function requireSession(c: Context<{ Bindings: Env }>, next: Next) 
       const res = c.redirect(`/login?next=${encodeURIComponent(path)}`, 302);
       for (const sc of clearSessionCookies()) res.headers.append("Set-Cookie", sc);
       return res;
+    }
+    // A password that must be changed parks the session at the change page
+    // (after any factor enrolment, which the gate above already let through).
+    if (gate === "ok" && !path.startsWith(PASSWORD_CHANGE_PATH) && (await passwordChangeHolds(c.env, user, session!.amr))) {
+      return c.redirect(PASSWORD_CHANGE_PATH, 302);
     }
   }
 

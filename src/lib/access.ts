@@ -242,7 +242,7 @@ export async function requestAccess(ctx: ServiceCtx, target: AccessTarget, reaso
     const app = await ctx.env.DB.prepare("SELECT * FROM cf_access_apps WHERE id = ?").bind(target.id).first<{ name: string; requestable: number; granting_group_id: number | null }>();
     if (!app) throw new ServiceError(404, "That application does not exist.");
     if (!app.requestable) throw new ServiceError(400, `"${app.name}" is not open to requests.`);
-    if (!app.granting_group_id) throw new ServiceError(400, `"${app.name}" has no granting group mapped yet - ask an administrator to set one on the Cloudflare One page.`);
+    if (!app.granting_group_id) throw new ServiceError(400, `"${app.name}" has no granting group mapped yet - ask an administrator to set one on the Cloudflare integration page.`);
     const group = await ctx.env.DB.prepare("SELECT * FROM groups WHERE id = ?").bind(app.granting_group_id).first<GroupRow>();
     if (!group) throw new ServiceError(400, `"${app.name}" grants a group that no longer exists - ask an administrator to remap it.`);
     if (group.rule || group.system) throw new ServiceError(400, `"${app.name}" grants a group that cannot take manual members.`);
@@ -319,9 +319,9 @@ export async function decideAccessRequest(ctx: ServiceCtx, requestId: number, de
 
 /** An approved Access-app request joins the person to the app's granting group - Access enforces it from there. */
 async function grantAccessAppMembership(ctx: ServiceCtx, req: AccessRequestView): Promise<void> {
-  if (!req.cf_granting_group_id) throw new ServiceError(400, "That Access application has no granting group mapped - set one on Integrations > Cloudflare One first.");
+  if (!req.cf_granting_group_id) throw new ServiceError(400, "That Access application has no granting group mapped - set one on Integrations > Cloudflare first.");
   if (!(await ctx.env.DB.prepare("SELECT 1 FROM groups WHERE id = ?").bind(req.cf_granting_group_id).first())) {
-    throw new ServiceError(400, "That Access application's granting group no longer exists - remap it on Integrations > Cloudflare One.");
+    throw new ServiceError(400, "That Access application's granting group no longer exists - remap it on Integrations > Cloudflare.");
   }
   await addGroupMembers(ctx, req.cf_granting_group_id, [req.user_id]);
 }

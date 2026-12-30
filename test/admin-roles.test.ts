@@ -214,7 +214,7 @@ describe("step-up re-authentication", () => {
     const next = new URL(`${BASE}${blocked.headers.get("Location")!}`).searchParams.get("next")!;
     expect(next).toMatch(/^\/admin\/reauth\/resume\?id=/);
     const page = await (await get(blocked.headers.get("Location")!, cookie)).text();
-    expect(page).toContain("Your change on Integrations \u203a Cloudflare One is on hold");
+    expect(page).toContain("Your change on Integrations \u203a Cloudflare is on hold");
     expect(page).toContain("Confirm and save");
 
     await post("/admin/reauth", cookie, { password: "test-admin-password-1", next });

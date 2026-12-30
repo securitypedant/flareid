@@ -1,3 +1,4 @@
+import { diffRows, withChanges } from "../lib/audit-diff.js";
 import { adminMfaRelaxedDetail, adminsWithoutMfaPolicy, anyAdminUnderMfaPolicy } from "../lib/admin-mfa.js";
 import { ADMIN_FACTORS, FACTOR_KEYS, isFactorKey, isFactorUsable, setFactorEnabled } from "../lib/auth-policy.js";
 import { isEmailAddress, isEmailConfigured, sendEmail, setEmailEnabled, setEmailSettings, type SendResult } from "../lib/email.js";
@@ -34,6 +35,7 @@ import {
   setLoginSubtitle,
   setMfaRequired,
   setNewUserPasswordMode,
+  getPasswordPolicy,
   setPasswordPolicy,
   setSessionPolicy,
   type CursorTrail,
@@ -59,9 +61,11 @@ export async function savePasswordPolicy(ctx: ServiceCtx, p: Partial<Record<keyo
     requireLowercase: !!p.requireLowercase,
     requireNumber: !!p.requireNumber,
     requireSymbol: !!p.requireSymbol,
+    maxAgeDays: Math.min(3650, Math.max(0, Math.floor(Number(p.maxAgeDays) || 0))),
   };
+  const before = await getPasswordPolicy(ctx.env);
   await setPasswordPolicy(ctx.env, policy);
-  await audit(ctx, "settings.password_policy_changed");
+  await audit(ctx, "settings.password_policy_changed", undefined, withChanges(undefined, diffRows({ ...before }, { ...policy })));
   return policy;
 }
 

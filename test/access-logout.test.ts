@@ -1,5 +1,5 @@
 import { SELF, env, createExecutionContext } from "cloudflare:test";
-import { beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import worker from "../src/index.js";
 import { accessTeamDomain, logoutDestination } from "../src/lib/access-logout.js";
 import { createSession } from "../src/lib/sessions.js";
@@ -8,7 +8,22 @@ import { apiCall, BASE, bootstrapInstance, resetDatabase } from "./helpers.js";
 const FORM = { "Content-Type": "application/x-www-form-urlencoded" };
 const TEAM = "empathetic-monitor.cloudflareaccess.com";
 
-beforeEach(() => resetDatabase());
+// Access answers the "would you come back here?" probe: yes (a redirect),
+// except for the team in REFUSES, which answers as it does for a hostname
+// that is not one of its applications.
+const REFUSES = "strict-team.cloudflareaccess.com";
+const realFetch = globalThis.fetch.bind(globalThis);
+beforeEach(async () => {
+  await resetDatabase();
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = new URL(typeof input === "string" ? input : input instanceof URL ? input.href : input.url);
+    if (url.hostname.endsWith(".cloudflareaccess.com") && url.pathname === "/cdn-cgi/access/logout") {
+      return url.hostname === REFUSES ? new Response("Invalid redirect URL", { status: 400 }) : new Response(null, { status: 302, headers: { Location: url.searchParams.get("returnTo") ?? "/" } });
+    }
+    return realFetch(input as RequestInfo, init);
+  });
+});
+afterEach(() => vi.restoreAllMocks());
 
 describe("logoutDestination", () => {
   const e = (extra: Record<string, string>) => ({ ...env, ISSUER_URL: "https://idp.example.com", ...extra }) as typeof env;
@@ -18,6 +33,19 @@ describe("logoutDestination", () => {
     expect(url.origin + url.pathname).toBe(`https://${TEAM}/cdn-cgi/access/logout`);
     expect(url.searchParams.get("returnTo")).toBe("https://idp.example.com/login");
     expect(await logoutDestination(e({ CF_TEAM_DOMAIN: TEAM }), "x")).toContain("returnTo=https%3A%2F%2Fidp.example.com%2Flogin");
+  });
+
+  it("stays here, and frames Access's logout instead, when Access would refuse to come back", async () => {
+    const { accessLogoutPlan } = await import("../src/lib/access-logout.js");
+    expect(await accessLogoutPlan(e({ CF_TEAM_DOMAIN: REFUSES }), "https://idp.example.com/logout")).toEqual({ next: "/login", frame: `https://${REFUSES}/cdn-cgi/access/logout` });
+    expect(await logoutDestination(e({ CF_TEAM_DOMAIN: REFUSES }), "https://idp.example.com/logout")).toBe("/login");
+    // Signing out shows the interstitial with that frame, then goes to /login - never to Access's error page.
+    const ctx = createExecutionContext();
+    const res = await worker.fetch(new Request(`${BASE}/logout`, { method: "POST", headers: { ...FORM, Origin: BASE } }), e({ CF_TEAM_DOMAIN: REFUSES, ISSUER_URL: BASE }), ctx);
+    const html = await res.text();
+    expect(res.status).toBe(200);
+    expect(html).toContain(`<iframe src="https://${REFUSES}/cdn-cgi/access/logout"`);
+    expect(html).toContain('data-next="/login"');
   });
 
   it("ignores a value that isn't a bare hostname", () => {

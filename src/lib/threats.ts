@@ -558,7 +558,7 @@ export async function syncEnforcement(env: Env): Promise<EnforcementStatus> {
   const config = await getCfOne(env);
   const host = await webHost(env);
   if (!cfOneReady(config)) {
-    await setStatus(env, false, "Cloudflare One isn't connected: only LDAP is enforced (by FlareID itself). Connect Cloudflare to challenge or block web traffic.");
+    await setStatus(env, false, "Cloudflare isn't connected: only LDAP is enforced (by FlareID itself). Connect Cloudflare to challenge or block web traffic.");
     return (await enforcementStatus(env))!;
   }
   if (!host) {
@@ -625,7 +625,7 @@ export async function spectrumApps(env: Env): Promise<SpectrumApp[] | { error: s
   const { getCfOne, cfOneReady, cfApi } = await cf();
   const config = await getCfOne(env);
   const host = await webHost(env);
-  if (!cfOneReady(config) || !host) return { error: "Cloudflare One isn't connected." };
+  if (!cfOneReady(config) || !host) return { error: "Cloudflare isn't connected." };
   try {
     const zone = await findZone(env, host);
     const body = await cfApi(env, config!, `/zones/${zone}/spectrum/apps?per_page=100`);

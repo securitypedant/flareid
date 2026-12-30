@@ -197,6 +197,8 @@ const STYLES = `
     padding: 6px 12px; border-radius: 6px; border-bottom: none;
   }
   .topbar nav a:hover, .topbar nav .link-button:hover { background: var(--fi-line-soft); color: var(--fi-ink); text-decoration: none; }
+  .topbar nav .nav-links a.current:not(.nav-admin) { color: var(--fi-ink); font-weight: 600; box-shadow: inset 0 -2px 0 var(--fi-accent); border-bottom-left-radius: 0; border-bottom-right-radius: 0; }
+  .topbar nav .nav-menu-list a.current { color: var(--fi-ink); font-weight: 600; background: var(--fi-line-soft); }
   .topbar nav a.signout, .topbar nav .link-button.signout { color: var(--fi-muted); }
   .topbar nav a.signout:hover, .topbar nav .link-button.signout:hover { color: var(--fi-red); background: var(--fi-red-soft); }
   /* The Admin entry is a button, not a nav link: a deliberate visual break
@@ -308,16 +310,21 @@ const STYLES = `
   .sec-row form { margin: 0; display: flex; gap: 8px; align-items: center; }
 
   .notice-warn { background: #fffbeb; border: 1px solid #fde68a; color: #92400e; border-radius: 8px; padding: 10px 14px; margin-bottom: 14px; font-size: 0.875rem; }
-  .rule-row { display: grid; grid-template-columns: 1.1fr 1.5fr 70px 1.4fr 44px; gap: 8px; align-items: start; margin-bottom: 8px; }
+  .rule-row { display: grid; grid-template-columns: 1.5fr 70px 1.6fr 44px; gap: 8px; align-items: start; margin-bottom: 8px; }
   .rule-row > * { min-width: 0; }
   .rule-row input, .rule-row select { margin-bottom: 0; }
-  .rule-row.rule-expr { grid-template-columns: 70px 1fr 44px; }
-  .rule-row.rule-expr .rule-schema, .rule-row.rule-expr .rule-attr { display: none; }
   .attr-row { display: grid; grid-template-columns: 1.2fr 1.4fr 1fr 100px 130px 44px; gap: 8px; align-items: center; margin-bottom: 8px; }
   .attr-row input, .attr-row select { margin-bottom: 0; }
   .attr-row label { margin: 0; font-weight: 400; display: flex; align-items: center; gap: 6px; white-space: nowrap; }
   .email-row { display: grid; grid-template-columns: 1.6fr 110px 90px 44px; gap: 8px; align-items: center; margin-bottom: 8px; }
   .email-row input, .email-row select { margin-bottom: 0; }
+  /* Outranks the base input rule further down, whose bottom margin pushed the text boxes above the selects. */
+  .email-row input[type], .phone-row input[type], .email-row select, .phone-row select { margin: 0; }
+  .email-row .icon-btn, .phone-row .icon-btn { margin: 0; align-self: center; justify-self: center; }
+  .email-row input[type=radio] { width: auto; margin: 0; }
+  .email-row > label, .email-row > span:nth-child(3) { justify-content: center; text-align: center; }
+  .phone-row { display: grid; grid-template-columns: 1.3fr 1.2fr 100px 44px; gap: 8px; align-items: center; margin-bottom: 8px; }
+  .phone-row input, .phone-row select { margin-bottom: 0; min-width: 0; }
   .email-row label { margin: 0; font-weight: 400; display: flex; align-items: center; gap: 6px; white-space: nowrap; }
   .header-meta { font-size: 0.875rem; font-weight: 400; color: var(--fi-muted); margin-left: 10px; }
   .two-col { display: grid; grid-template-columns: 1fr 1fr; gap: 18px; margin-bottom: 18px; }
@@ -351,6 +358,12 @@ const STYLES = `
   }
   /* One height for every single-line control, so date pickers and selects line up with text inputs in a grid. */
   input[type=text], input[type=search], input[type=email], input[type=url], input[type=tel], input[type=password], input[type=number], input[type=date], select { height: 38px; }
+  /* A field that cannot be edited here (owned by a SCIM source, say) looks it: flat grey, muted text, no pointer. */
+  input:disabled, select:disabled, textarea:disabled {
+    background: var(--fi-line-soft); color: var(--fi-muted); border-style: dashed; cursor: not-allowed; opacity: 0.75; box-shadow: none;
+  }
+  input[type=checkbox]:disabled, input[type=radio]:disabled { opacity: 0.45; cursor: not-allowed; }
+  .pill-locked { opacity: 0.7; border-style: dashed; }
   input[type=date] { padding-right: 8px; }
   input[type=date]::-webkit-calendar-picker-indicator {
     cursor: pointer; padding: 5px; margin-left: 6px; border-radius: 6px; opacity: 0.5;
@@ -413,6 +426,7 @@ const STYLES = `
   .badge {
     display: inline-block; padding: 2px 8px; border-radius: 6px; font-size: 0.6875rem;
     font-weight: 650; letter-spacing: 0.01em; border: 1px solid transparent;
+    white-space: nowrap;
   }
   .badge-active { background: var(--fi-green-soft); color: var(--fi-green); border-color: #bbf7d0; }
   .badge-disabled { background: var(--fi-red-soft); color: var(--fi-red); border-color: #fecaca; }
@@ -629,6 +643,16 @@ const STYLES = `
   /* Numbered how-to steps inside a card */
   ol.steps { margin: 6px 0 14px; padding-left: 22px; color: var(--fi-body); }
   ol.steps li { margin: 0 0 6px; line-height: 1.5; }
+  /* Tabs across the top of a page (the user page) */
+  .tabs { display: flex; gap: 2px; flex-wrap: wrap; border-bottom: 1px solid var(--fi-line); margin: 0 0 18px; }
+  .tabs button, .tabs a { background: none; border: 0; border-bottom: 2px solid transparent; border-radius: 0; margin-bottom: -1px; padding: 10px 16px; color: var(--fi-muted); font-weight: 550; font-size: 0.875rem; text-decoration: none; }
+  .tabs button:hover, .tabs a:hover { color: var(--fi-ink); text-decoration: none; }
+  .tabs button.active, .tabs a.active { color: var(--fi-ink); border-bottom-color: var(--fi-accent); }
+  [data-tab-panel][hidden] { display: none !important; }
+  /* The page's Save / Cancel / Delete, kept in view at the bottom of the window */
+  .sticky-actions { position: sticky; bottom: 0; z-index: 20; display: flex; align-items: center; gap: 10px; margin: 0 0 18px; padding: 12px 16px; background: var(--fi-surface); border: 1px solid var(--fi-line); border-radius: var(--fi-radius); box-shadow: 0 -6px 18px rgba(15, 23, 42, 0.10); }
+  .sticky-actions .spacer { flex: 1; }
+  .sticky-actions form, .sticky-actions button, .sticky-actions a { margin: 0; }
   /* Set-up steps hidden behind a summary that looks like a button */
   details.setup > summary { display: inline-block; list-style: none; cursor: pointer; padding: 8px 15px; border-radius: 8px; border: 1px solid var(--fi-line); font-size: 0.875rem; font-weight: 550; }
   details.setup > summary.primary { border-color: transparent; }
@@ -679,6 +703,8 @@ const STYLES = `
   .audit-detail { display: none; }
   .audit-detail.open { display: table-row; }
   .audit-detail td { background: var(--fi-surface-2); padding: 10px 12px 14px 12px; }
+  .changes-table { margin: 6px 0 8px; width: auto; min-width: 50%; }
+  .changes-table th, .changes-table td { padding: 4px 12px 4px 0; background: none; border: 0; font-size: 0.8125rem; text-align: left; vertical-align: top; word-break: break-word; }
   .audit-detail-content { font-size: 0.8125rem; color: var(--fi-body); display: flex; flex-direction: column; gap: 4px; }
   .audit-detail-content code { white-space: pre-wrap; word-break: break-all; }
 
@@ -931,6 +957,20 @@ const CONFIRM_DIALOG_HTML = `
 </dialog>
 `;
 
+const UNSAVED_DIALOG_HTML = `
+<dialog class="fi-modal" id="fi-unsaved">
+  <div class="fi-modal-body">
+    <p class="fi-modal-title">You have unsaved changes</p>
+    <p class="fi-modal-text">Save them before leaving this page, or discard them.</p>
+  </div>
+  <div class="fi-modal-actions">
+    <button type="button" class="secondary fi-unsaved-stay">Stay</button>
+    <button type="button" class="danger fi-unsaved-discard">Discard changes</button>
+    <button type="button" class="primary fi-unsaved-save">Save changes</button>
+  </div>
+</dialog>
+`;
+
 const COPY_SCRIPT = `
 function copyValue(btn) {
   const block = btn.closest(".code-block");
@@ -967,6 +1007,13 @@ const UI_SCRIPT = `
 //   data-remove-closest=".sel"      click removes the nearest ancestor .sel
 //   data-mirror-prev                checkbox writes 1/0 into the hidden input
 //                                   just before it (checkbox rows in arrays)
+//   data-navigate-keep              with data-navigate: the form's other
+//                                   fields ride along in the query string
+//   data-primary-radio              radio writes 1 into the hidden
+//                                   [data-primary-flag] before it and 0 into
+//                                   the others inside [data-primary-group]
+//   data-phone-cc / -number         a .phone-row's country select and number
+//                                   input: the number follows the country mask
 //   data-toggle-next="cls"          click toggles cls on the next sibling
 //   data-show="id" / data-hide="id" click shows / hides #id
 //   data-hide-on-error              an <img> that fails to load is hidden
@@ -984,9 +1031,163 @@ const UI_SCRIPT = `
         el.value = el.dataset.current || el.value;
         return;
       }
-      location.href = el.dataset.navigate + encodeURIComponent(el.value);
+      // data-navigate-keep: carry what is already typed into the form along,
+      // so the page it reloads as can fill it back in.
+      var keep = "";
+      if (el.hasAttribute("data-navigate-keep") && el.form) {
+        var fd = new URLSearchParams(new FormData(el.form));
+        fd.delete(el.name);
+        keep = "&" + fd.toString();
+      }
+      location.href = el.dataset.navigate + encodeURIComponent(el.value) + keep;
     } else if (el.matches("[data-mirror-prev]")) {
       el.previousElementSibling.value = el.checked ? "1" : "0";
+    } else if (el.matches("[data-primary-radio]")) {
+      // One primary per list: every row's hidden flag goes to 0, this row's to 1.
+      var group = el.closest("[data-primary-group]");
+      if (group) group.querySelectorAll("input[data-primary-flag]").forEach(function (h) { h.value = "0"; });
+      el.previousElementSibling.value = "1";
+    } else if (el.matches("[data-phone-cc]")) {
+      var num = el.closest(".phone-row").querySelector("[data-phone-number]");
+      if (num) formatPhone(num);
+    }
+  });
+  // Phone rows: the national number is laid into the selected country's mask
+  // ('#' = a digit) as it is typed.
+  function formatPhone(input) {
+    var row = input.closest(".phone-row");
+    var cc = row && row.querySelector("[data-phone-cc]");
+    var opt = cc && cc.selectedOptions[0];
+    var mask = opt && opt.dataset.mask;
+    input.placeholder = mask ? mask.replace(/#/g, "0") : (cc && cc.value ? "Number" : "+15551234567");
+    if (!cc || !cc.value) return;
+    var digits = input.value.replace(/[^0-9]/g, "");
+    if (!mask) { input.value = digits; return; }
+    var out = "", i = 0;
+    for (var m = 0; m < mask.length && i < digits.length; m++) out += mask[m] === "#" ? digits[i++] : mask[m];
+    input.value = out + digits.slice(i);
+  }
+  // select[data-show-custom="id"]: shows #id only while "custom" is chosen.
+  // input[data-tz-offset]: the browser's offset from UTC in minutes, so a
+  // datetime-local value (which carries no zone) can be read as the admin meant it.
+  document.querySelectorAll("select[data-show-custom]").forEach(function (sel) {
+    var box = document.getElementById(sel.dataset.showCustom);
+    var sync = function () { if (box) { box.style.display = sel.value === "custom" ? "" : "none"; box.required = sel.value === "custom"; } };
+    sel.addEventListener("change", sync);
+    sync();
+  });
+  document.querySelectorAll("input[data-tz-offset]").forEach(function (i) { i.value = String(new Date().getTimezoneOffset()); });
+  // The top bar marks the page you are on: the link for this section gets
+  // .current (and aria-current), in the bar and in the small-screen menu.
+  (function () {
+    var path = location.pathname.replace(/[/]+$/, "") || "/";
+    var section = path.indexOf("/admin") === 0 ? "/admin"
+      : /^[/]account[/](security|mfa|passkeys|password|backup-codes)/.test(path) ? "/account/security"
+      : path.indexOf("/account/applications") === 0 ? "/account/applications"
+      : path.indexOf("/account/access") === 0 || path.indexOf("/account/groups") === 0 ? "/account/access"
+      : path.indexOf("/account") === 0 ? "/account" : "";
+    if (!section) return;
+    document.querySelectorAll(".topbar nav a[href]").forEach(function (a) {
+      if (a.getAttribute("href") === section) { a.classList.add("current"); a.setAttribute("aria-current", "page"); }
+    });
+  })();
+  // Tabs: [data-tabs] holds buttons [data-tab=name]; panels are
+  // [data-tab-panel="name other"]. The open tab is the URL hash, so a link or
+  // a redirect can land on one - or on an element inside one (#risk).
+  var tabBar = document.querySelector("[data-tabs]");
+  if (tabBar) {
+    var tabNames = Array.prototype.map.call(tabBar.querySelectorAll("[data-tab]"), function (b) { return b.dataset.tab; });
+    var showTab = function (name) {
+      tabBar.querySelectorAll("[data-tab]").forEach(function (b) {
+        var on = b.dataset.tab === name;
+        b.classList.toggle("active", on);
+        b.setAttribute("aria-selected", on ? "true" : "false");
+      });
+      document.querySelectorAll("[data-tab-panel]").forEach(function (p) { p.hidden = p.dataset.tabPanel.split(" ").indexOf(name) === -1; });
+      document.querySelectorAll("[data-tab-current]").forEach(function (i) { i.value = name; });
+    };
+    var fromHash = function () {
+      var h = decodeURIComponent(location.hash.slice(1));
+      if (tabNames.indexOf(h) !== -1) return showTab(h);
+      var target = h && document.getElementById(h);
+      var panel = target && target.closest("[data-tab-panel]");
+      showTab(panel ? panel.dataset.tabPanel.split(" ")[0] : tabNames[0]);
+      if (panel) target.scrollIntoView();
+    };
+    tabBar.addEventListener("click", function (e) {
+      var b = e.target.closest("[data-tab]");
+      if (!b) return;
+      showTab(b.dataset.tab);
+      history.replaceState(null, "", "#" + b.dataset.tab);
+    });
+    window.addEventListener("hashchange", fromHash);
+    fromHash();
+  }
+  // form[data-dirty-guard]: once something in it changes, leaving the page
+  // asks first - Save, Discard or Stay for links and other forms on the page,
+  // the browser's own prompt for a reload or a closed tab.
+  var guard = document.querySelector("form[data-dirty-guard]");
+  var unsaved = document.getElementById("fi-unsaved");
+  if (guard && unsaved) {
+    var dirty = false, leaving = false, proceed = null;
+    var mark = function () {
+      if (dirty) return;
+      dirty = true;
+      document.querySelectorAll("[data-dirty-note]").forEach(function (n) { n.hidden = false; });
+    };
+    guard.addEventListener("input", mark);
+    guard.addEventListener("change", function (e) { if (!e.target.matches("[data-navigate],[data-tab-current]")) mark(); });
+    guard.addEventListener("click", function (e) { if (e.target.closest("[data-append-template],[data-remove-closest],.multiselect")) mark(); });
+    guard.addEventListener("submit", function () { leaving = true; });
+    window.addEventListener("beforeunload", function (e) { if (dirty && !leaving) { e.preventDefault(); e.returnValue = ""; } });
+    var ask = function (go) { proceed = go; unsaved.showModal(); };
+    document.addEventListener("click", function (e) {
+      if (!dirty || leaving || e.metaKey || e.ctrlKey || e.shiftKey) return;
+      var a = e.target.closest("a[href]");
+      if (!a || a.target === "_blank" || a.getAttribute("href").charAt(0) === "#" || a.hasAttribute("download")) return;
+      // Cancel is the decision to discard: no second question.
+      // On the page itself (a link that differs only by #tab) that means reloading it.
+      if (a.classList.contains("cancel")) {
+        leaving = true;
+        if (a.pathname === location.pathname) { e.preventDefault(); location.reload(); }
+        return;
+      }
+      e.preventDefault();
+      ask(function () { location.href = a.href; });
+    }, true);
+    document.addEventListener("submit", function (e) {
+      var f = e.target;
+      if (!dirty || leaving || f === guard || f.getAttribute("form") === guard.id) return;
+      var by = e.submitter;
+      if (by && by.form === guard) return;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      ask(function () { if (f.requestSubmit) f.requestSubmit(by || undefined); else f.submit(); });
+    }, true);
+    unsaved.querySelector(".fi-unsaved-stay").addEventListener("click", function () { proceed = null; unsaved.close(); });
+    unsaved.querySelector(".fi-unsaved-discard").addEventListener("click", function () { leaving = true; unsaved.close(); if (proceed) proceed(); });
+    unsaved.querySelector(".fi-unsaved-save").addEventListener("click", function () {
+      unsaved.close();
+      if (guard.requestSubmit) guard.requestSubmit(); else guard.submit();
+    });
+  }
+  // [data-display-name]: shows "First Last" as the names are typed, until
+  // someone types a display name of their own.
+  function derivedName(form) {
+    var g = form.querySelector("[name=given_name]"), f = form.querySelector("[name=family_name]");
+    return ((g ? g.value : "") + " " + (f ? f.value : "")).trim();
+  }
+  document.querySelectorAll("[data-display-name]").forEach(function (d) {
+    if (d.form && (d.value === "" || d.value === derivedName(d.form))) d.dataset.follows = "1";
+  });
+  document.addEventListener("input", function (e) {
+    var el = e.target;
+    if (!el.matches) return;
+    if (el.matches("[data-phone-number]")) formatPhone(el);
+    if (el.matches("[data-display-name]")) { if (el.value === "") el.dataset.follows = "1"; else delete el.dataset.follows; }
+    if ((el.name === "given_name" || el.name === "family_name") && el.form) {
+      var d = el.form.querySelector("[data-display-name]");
+      if (d && d.dataset.follows && !d.disabled) d.value = derivedName(el.form);
     }
   });
   document.addEventListener("click", function (e) {
@@ -994,7 +1195,15 @@ const UI_SCRIPT = `
     if (!t) return;
     if (t.matches(".copy-btn")) return copyValue(t);
     if (t.dataset.appendTemplate) {
-      document.getElementById(t.dataset.appendTo).appendChild(document.getElementById(t.dataset.appendTemplate).content.cloneNode(true));
+      var list = document.getElementById(t.dataset.appendTo);
+      list.appendChild(document.getElementById(t.dataset.appendTemplate).content.cloneNode(true));
+      // A list with one primary (email addresses): the first row added becomes it.
+      if (list.hasAttribute("data-primary-group") && !list.querySelector("[data-primary-radio]:checked")) {
+        var first = list.querySelector("[data-primary-radio]");
+        if (first) { first.checked = true; first.previousElementSibling.value = "1"; }
+      }
+      var added = list.lastElementChild && list.lastElementChild.querySelector("input:not([type=hidden]):not([type=radio])");
+      if (added) added.focus();
     }
     if (t.dataset.removeClosest) { var row = t.closest(t.dataset.removeClosest); if (row) row.remove(); }
     if (t.dataset.toggleNext) t.nextElementSibling.classList.toggle(t.dataset.toggleNext);
@@ -1489,11 +1698,11 @@ export function pageSizeSelect(current: number, options: number[] = [20, 50, 100
 }
 
 /** Prev/Next + page indicator, preserving any extra query params (e.g. search, pageSize). */
-export function paginationControls(basePath: string, page: number, totalPages: number, extraParams: Record<string, string | number> = {}): string {
+export function paginationControls(basePath: string, page: number, totalPages: number, extraParams: Record<string, string | number> = {}, hash = "", pageParam = "page"): string {
   if (totalPages <= 1) return "";
   const qs = (p: number) => {
-    const params = new URLSearchParams({ ...Object.fromEntries(Object.entries(extraParams).map(([k, v]) => [k, String(v)])), page: String(p) });
-    return `${basePath}?${params.toString()}`;
+    const params = new URLSearchParams({ ...Object.fromEntries(Object.entries(extraParams).filter(([, v]) => v !== "").map(([k, v]) => [k, String(v)])), [pageParam]: String(p) });
+    return `${basePath}?${params.toString()}${hash ? `#${hash}` : ""}`;
   };
   return `<div class="row between" style="margin-top:12px;">
     <span class="muted">Page ${page} of ${totalPages}</span>
@@ -1755,6 +1964,7 @@ export function page(
   ${extraBodyHtml}
   ${main}
   ${CONFIRM_DIALOG_HTML}
+  ${UNSAVED_DIALOG_HTML}
   ${scriptTag(MULTISELECT_SCRIPT)}
   ${scriptTag(COPY_SCRIPT)}
   ${scriptTag(CONFIRM_SCRIPT)}

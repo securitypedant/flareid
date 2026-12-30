@@ -34,6 +34,19 @@ The full function list is on the Flows page: string (`lower upper title capitali
 
 Group rules accept an `expr` condition type that uses the same language as a predicate: pick **expr** as the operator in the rule builder and write e.g. `contains(department, "eng")` or `ge(hire_date, "2024-01-01")`. All conditions AND together as usual.
 
+An expression is true for a person when it evaluates to anything but empty, `false` or 0. It reads the person's attributes by name: `username`, `upn`, `display_name`, `given_name`, `family_name`, `status`, and every schema attribute (`department`, `job_title`, `location`, or `custom.<name>`).
+
+```
+startsWith(department, "eng")                      department begins with "eng"
+contains(lower(job_title), "manager")              any manager, whatever the case
+in(location, "London", "Dublin")                   one of several values
+ge(hire_date, "2024-01-01")                        hired this year or later
+and(eq(employment_type, "full_time"), not(eq(department, "Sales")))
+eq(domainpart(upn), "example.com")                 by sign-in domain
+```
+
+In the rule builder, picking an attribute while the operator is **expr** drops its name into the expression.
+
 ## Collision policy
 
 When an inbound write would create a sign-in name or attach an email address that already belongs to another account:

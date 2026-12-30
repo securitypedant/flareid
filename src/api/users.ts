@@ -10,7 +10,8 @@ import { getDefaultDomain } from "../lib/domains.js";
 import { parseRule, userMatchesRule } from "../lib/groups.js";
 import { listPasskeys } from "../lib/passkeys.js";
 import { defaultSchemaId, findSchema, getSchemaAttributes, parseCustomAttributes, userAttributeValue } from "../lib/schemas.js";
-import { getMasteredFields, masteredFieldsInBody } from "../lib/scim-mapping.js";
+import { masteredFieldsInBody } from "../lib/scim-mapping.js";
+import { masteredFieldsFor } from "../lib/scim-sources.js";
 import { listActiveSessionsForUser, revokeAllSessionsForUser } from "../lib/sessions.js";
 import { listTrustedDevices, revokeTrustedDevice } from "../lib/trusted-devices.js";
 import { deleteUserPhoto, getUserPhoto, MAX_PHOTO_BYTES, setUserPhoto, sniffImageType } from "../lib/photos.js";
@@ -31,6 +32,11 @@ import {
   resetUserPassword,
   revokeUserAppAccess,
   revokeUserSessions,
+  REMOVABLE_FACTORS,
+  removeUserFactor,
+  setUserSignInOptions,
+  setUserSourceDetached,
+  type RemovableFactor,
   setUserStatus,
   updateUserProfile,
 } from "../services/users.js";
@@ -63,6 +69,8 @@ export async function selectUsers(env: Env, opts: { id?: number; username?: stri
     `SELECT u.id, u.upn, u.username, u.email, u.display_name, u.given_name, u.family_name, u.external_id, u.status,
             u.mfa_enabled, u.email_otp_enabled, u.sms_otp_enabled, u.security_questions_enabled, u.job_title, u.department, u.employee_number, u.hire_date, u.employment_status,
             u.employment_type, u.location, u.manager_external_id, u.schema_id, u.custom_attributes, u.created_at, u.updated_at,
+            u.must_change_password, u.password_reset_blocked, u.password_never_expires, u.mfa_required, u.password_changed_at,
+            u.active_until, u.source_detached, (SELECT name FROM scim_sources ss WHERE ss.id = u.source_feed_id) AS source,
             (SELECT upn FROM users m WHERE m.external_id = u.manager_external_id) AS manager_upn,
             (SELECT name FROM schemas s WHERE s.id = u.schema_id) AS schema_name,
             ${hasPasskeySql("u")} AS has_passkey,
@@ -71,7 +79,7 @@ export async function selectUsers(env: Env, opts: { id?: number; username?: stri
        FROM users u ${where} ORDER BY u.id LIMIT ? OFFSET ?`
   )
     .bind(...binds, opts.limit, opts.offset)
-    .all<Record<string, unknown> & { group_names: string | null; mfa_enabled: number; email_otp_enabled: number; sms_otp_enabled: number; security_questions_enabled: number; has_passkey: number; has_backup_codes: number; custom_attributes: string }>();
+    .all<Record<string, unknown> & { source_detached: number; must_change_password: number; password_reset_blocked: number; password_never_expires: number; mfa_required: number; group_names: string | null; mfa_enabled: number; email_otp_enabled: number; sms_otp_enabled: number; security_questions_enabled: number; has_passkey: number; has_backup_codes: number; custom_attributes: string }>();
 
   // Dynamic groups don't live in group_members, so resolve them once per
   // request and fold them into each user's groups.
@@ -81,8 +89,13 @@ export async function selectUsers(env: Env, opts: { id?: number; username?: stri
 
   const emailsById = await listUserEmailsFor(env, results.map((u) => Number(u.id)));
 
-  return results.map(({ group_names, mfa_enabled, email_otp_enabled, sms_otp_enabled, security_questions_enabled, has_passkey, has_backup_codes, custom_attributes, id, ...user }) => ({
+  return results.map(({ group_names, mfa_enabled, email_otp_enabled, sms_otp_enabled, security_questions_enabled, has_passkey, has_backup_codes, custom_attributes, id, must_change_password, password_reset_blocked, password_never_expires, mfa_required, source_detached, ...user }) => ({
     ...user,
+    source_detached: source_detached === 1,
+    must_change_password: must_change_password === 1,
+    password_reset_blocked: password_reset_blocked === 1,
+    password_never_expires: password_never_expires === 1,
+    mfa_required: mfa_required === 1,
     mfa_enabled: mfa_enabled === 1,
     email_otp_enabled: email_otp_enabled === 1,
     sms_otp_enabled: sms_otp_enabled === 1,
@@ -138,16 +151,33 @@ async function assertAttributesInSchema(env: Env, schemaId: number | undefined, 
 }
 
 /** Mastered fields belong to the upstream provisioner: sending one over the admin API is a mistake, not a no-op. */
-async function assertNoMasteredFields(env: Env, body: { username?: unknown; domain?: unknown; given_name?: unknown; family_name?: unknown; email?: unknown; emails?: unknown; attributes?: Record<string, unknown> }): Promise<void> {
-  const mastered = new Set(await getMasteredFields(env));
+async function assertNoMasteredFields(env: Env, body: { username?: unknown; domain?: unknown; given_name?: unknown; family_name?: unknown; email?: unknown; emails?: unknown; attributes?: Record<string, unknown> }, owner?: Parameters<typeof masteredFieldsFor>[1]): Promise<void> {
+  const mastered = new Set(await masteredFieldsFor(env, owner ?? null));
   if (!mastered.size) return;
   const bad = masteredFieldsInBody(mastered, body);
   if (bad.length) throw new ServiceError(400, `${bad.map((f) => `"${f}"`).join(", ")} ${bad.length === 1 ? "is" : "are"} mastered by inbound provisioning - change ${bad.length === 1 ? "it" : "them"} over SCIM instead.`);
 }
 
+/** The per-account sign-in options, as the API spells them. */
+interface SignInFlags {
+  must_change_password?: boolean;
+  password_reset_blocked?: boolean;
+  password_never_expires?: boolean;
+  mfa_required?: boolean;
+}
+const hasSignInFlags = (b: SignInFlags) => [b.must_change_password, b.password_reset_blocked, b.password_never_expires, b.mfa_required].some((v) => v !== undefined);
+const signInFlags = (b: SignInFlags) => ({ mustChangePassword: b.must_change_password, passwordResetBlocked: b.password_reset_blocked, passwordNeverExpires: b.password_never_expires, mfaRequired: b.mfa_required });
+
 const UserWrite = {
   given_name: z.string().optional(),
   family_name: z.string().optional(),
+  display_name: z.string().optional().openapi({ description: "The shown name. Omitted, it follows the first and last name (unless already customised); an empty string resets it to them." }),
+  must_change_password: z.boolean().optional().openapi({ description: "They choose a new password at the next sign-in; clears itself once they do." }),
+  password_reset_blocked: z.boolean().optional().openapi({ description: "The self-service forgot-password link sends them nothing." }),
+  password_never_expires: z.boolean().optional().openapi({ description: "Exempt from the password policy's maxAgeDays." }),
+  mfa_required: z.boolean().optional().openapi({ description: "A second factor is required at sign-in whatever their authentication policy says." }),
+  active_until: z.string().nullable().optional().openapi({ description: "When the account goes inactive on its own (ISO 8601, in the future); null removes the end time. Setting it activates the account." }),
+  source_detached: z.boolean().optional().openapi({ description: "Detach the account from its inbound SCIM source (it becomes local, and the source's writes to it are refused) or attach it again." }),
   email: z.string().nullable().optional().openapi({ description: "Where email for the account goes, when not the UPN; null or empty clears it." }),
   emails: z
     .array(z.object({ value: z.string(), type: z.string().optional(), primary: z.boolean().optional() }))
@@ -175,7 +205,7 @@ defineRoute(
     response: z.object({ ok: z.literal(true), upn: z.string(), username: z.string(), password: z.string().optional() }),
   },
   async (c) => {
-    const body = await readJson<{ username?: string; domain?: string; identifier?: string; given_name: string; family_name?: string; email?: string | null; emails?: UserEmailInput[]; phones?: UserPhoneInput[]; schema_id?: number; schema?: string; attributes?: Record<string, string>; groups?: string[]; password?: string; status?: "active" | "disabled" }>(c);
+    const body = await readJson<{ username?: string; domain?: string; identifier?: string; given_name: string; family_name?: string; display_name?: string; email?: string | null; emails?: UserEmailInput[]; phones?: UserPhoneInput[]; schema_id?: number; schema?: string; attributes?: Record<string, string>; groups?: string[]; password?: string; status?: "active" | "disabled" } & SignInFlags>(c);
     if (!body.identifier && !body.username) return c.json(badRequest("Give `identifier` (any sign-in name) or `username` (+`domain` for a UPN)."), 400);
     const schemaId = await schemaIdFor(c.env, body);
     await assertAttributesInSchema(c.env, schemaId, body.attributes);
@@ -186,6 +216,7 @@ defineRoute(
       identifier: body.identifier,
       givenName: body.given_name,
       familyName: body.family_name ?? "",
+      displayName: body.display_name,
       schemaId,
       attributes: body.attributes ?? {},
       groupIds: await staticGroupIds(c.env, body.groups ?? []),
@@ -195,6 +226,7 @@ defineRoute(
       emails: body.emails,
       phones: body.phones,
     });
+    if (hasSignInFlags(body)) await setUserSignInOptions(apiCtx(c), created.id, signInFlags(body));
     // Returned once, and only when generated - a caller that chose one has it.
     return c.json({ ok: true, upn: created.upn, username: parseIdentifier(created.upn)?.username ?? created.upn, ...(created.chosen ? {} : { password: created.password }) }, 201);
   }
@@ -226,16 +258,24 @@ defineRoute(
   async (c) => {
     const user = await userByUsername(c);
     if (!user) return noUser(c);
-    const body = await readJson<{ username?: string; domain?: string; identifier?: string; given_name?: string; family_name?: string; email?: string | null; emails?: UserEmailInput[]; phones?: UserPhoneInput[]; schema_id?: number; schema?: string; attributes?: Record<string, string>; groups?: string[]; status?: "active" | "disabled" }>(c);
+    const body = await readJson<{ username?: string; domain?: string; identifier?: string; given_name?: string; family_name?: string; display_name?: string; email?: string | null; emails?: UserEmailInput[]; phones?: UserPhoneInput[]; schema_id?: number; schema?: string; attributes?: Record<string, string>; groups?: string[]; status?: "active" | "disabled"; active_until?: string | null; source_detached?: boolean } & SignInFlags>(c);
     const ctx = apiCtx(c);
-    const { status, ...profileFields } = body;
+    const { status, must_change_password: _m, password_reset_blocked: _b, password_never_expires: _n, mfa_required: _r, active_until: activeUntil, source_detached: sourceDetached, ...profileFields } = body;
+    if (hasSignInFlags(body)) await setUserSignInOptions(ctx, user.id, signInFlags(body));
+    if (sourceDetached !== undefined) await setUserSourceDetached(ctx, user.id, Boolean(sourceDetached));
+    // An end time is an activation: it is applied unless the same request deactivates.
+    if (activeUntil !== undefined && status !== "disabled") {
+      const at = activeUntil === null ? null : new Date(activeUntil);
+      if (at && Number.isNaN(at.getTime())) return c.json(badRequest("active_until must be an ISO 8601 date and time, or null."), 400);
+      await setUserStatus(ctx, user.id, "active", { activeUntil: at ? at.toISOString() : null });
+    }
     if (Object.values(profileFields).some((v) => v !== undefined)) {
       // A full desired state for the shared update: the current values, with
       // what was supplied laid over them.
       const at = user.upn.lastIndexOf("@");
       const schemaId = (await schemaIdFor(c.env, body)) ?? user.schema_id ?? (await defaultSchemaId(c.env, "user")) ?? undefined;
       await assertAttributesInSchema(c.env, schemaId, body.attributes);
-      await assertNoMasteredFields(c.env, body);
+      await assertNoMasteredFields(c.env, body, user);
       const current = Object.fromEntries((await getSchemaAttributes(c.env, Number(schemaId))).map((a) => [a.name, userAttributeValue(user, a)]));
       const { results: memberships } = await c.env.DB.prepare("SELECT gm.group_id FROM group_members gm JOIN groups g ON g.id = gm.group_id WHERE gm.user_id = ? AND g.rule = ''").bind(user.id).all<{ group_id: number }>();
       await updateUserProfile(ctx, user.id, {
@@ -244,6 +284,7 @@ defineRoute(
         identifier: body.identifier,
         givenName: body.given_name ?? user.given_name,
         familyName: body.family_name ?? user.family_name,
+        displayName: body.display_name,
         schemaId,
         attributes: { ...current, ...(body.attributes ?? {}) },
         groupIds: body.groups !== undefined ? await staticGroupIds(c.env, body.groups) : memberships.map((m) => m.group_id),
@@ -252,7 +293,7 @@ defineRoute(
         phones: body.phones,
       });
     }
-    if (status !== undefined && status !== user.status) await setUserStatus(ctx, user.id, status);
+    if (status !== undefined && status !== user.status && !(status === "active" && activeUntil !== undefined)) await setUserStatus(ctx, user.id, status);
     const [updated] = await selectUsers(c.env, { id: user.id, limit: 1, offset: 0 });
     return c.json(updated);
   }
@@ -395,9 +436,6 @@ defineRoute(
   }
 );
 
-const REMOVABLE_FACTORS = ["totp", "email_otp", "sms_otp", "security_questions", "backup_codes"] as const;
-type RemovableFactor = (typeof REMOVABLE_FACTORS)[number];
-
 defineRoute(
   {
     method: "delete",
@@ -416,38 +454,7 @@ defineRoute(
     if (!user) return noUser(c);
     const type = param(c, "type") as RemovableFactor;
     if (!REMOVABLE_FACTORS.includes(type)) return c.json(badRequest(`type must be one of ${REMOVABLE_FACTORS.join(", ")}.`), 400);
-    const now = new Date().toISOString();
-    const db = c.env.DB;
-    let removed = false;
-    let action = "";
-    switch (type) {
-      case "totp":
-        removed = Boolean(user.mfa_enabled || user.totp_secret);
-        await db.prepare("UPDATE users SET totp_secret = NULL, mfa_enabled = 0, totp_last_counter = NULL, updated_at = ? WHERE id = ?").bind(now, user.id).run();
-        action = "user.mfa_disabled";
-        break;
-      case "email_otp":
-        removed = Boolean(user.email_otp_enabled);
-        await db.prepare("UPDATE users SET email_otp_enabled = 0, updated_at = ? WHERE id = ?").bind(now, user.id).run();
-        action = "user.email_otp_disabled";
-        break;
-      case "sms_otp":
-        removed = Boolean(user.sms_otp_enabled);
-        await db.prepare("UPDATE users SET sms_otp_enabled = 0, updated_at = ? WHERE id = ?").bind(now, user.id).run();
-        action = "user.sms_otp_disabled";
-        break;
-      case "security_questions":
-        removed = Boolean(user.security_questions_enabled);
-        await db.batch(clearAnswersStatements(c.env, user.id));
-        action = "user.security_questions_disabled";
-        break;
-      case "backup_codes":
-        removed = await hasUnusedBackupCodes(c.env, user.id);
-        await deleteBackupCodes(c.env, user.id);
-        action = "user.mfa_backup_codes_removed";
-        break;
-    }
-    if (removed) await logAudit(c.env, auditActor(c.get("apiActor")), action, user.upn, { via: "api" }, c.req.raw);
+    const removed = await removeUserFactor(apiCtx(c), user, type, { via: "api" });
     return c.json({ ok: true as const, removed });
   }
 );
@@ -605,7 +612,7 @@ defineRoute(
   async (c) => {
     const user = await userByUsername(c);
     if (!user) return noUser(c);
-    if ((await getMasteredFields(c.env)).includes("photo")) throw new ServiceError(400, '"photo" is mastered by inbound provisioning - change it over SCIM instead.');
+    if ((await masteredFieldsFor(c.env, user)).includes("photo")) throw new ServiceError(400, '"photo" is mastered by inbound provisioning - change it over SCIM instead.');
     const body = await readJson<{ photo?: string }>(c);
     let buf: Uint8Array;
     try {
@@ -636,7 +643,7 @@ defineRoute(
   async (c) => {
     const user = await userByUsername(c);
     if (!user) return noUser(c);
-    if ((await getMasteredFields(c.env)).includes("photo")) throw new ServiceError(400, '"photo" is mastered by inbound provisioning - change it over SCIM instead.');
+    if ((await masteredFieldsFor(c.env, user)).includes("photo")) throw new ServiceError(400, '"photo" is mastered by inbound provisioning - change it over SCIM instead.');
     await deleteUserPhoto(c.env, user.id);
     await logAudit(c.env, auditActor(c.get("apiActor")), "user.photo_removed", user.upn, undefined, c.req.raw);
     return c.json({ ok: true });

@@ -43,7 +43,7 @@ Every signal can be switched off and has its own settings.
 
 ## Cloudflare sources
 
-The Cloudflare signals need the [Cloudflare One](cloudflare-one.md) connection. The Risk engine page shows when each source was last read, and the error if the last read failed.
+The Cloudflare signals need the [Cloudflare](cloudflare-one.md) connection. The Risk engine page shows when each source was last read, and the error if the last read failed.
 
 | Signal | When FlareID reads it | Permission on the connection |
 |---|---|---|
@@ -88,7 +88,7 @@ These are the defaults, and all of them can be changed. Through MCP, an administ
 ## Groups and Cloudflare lists
 
 - **Groups:** levels fill the built-in groups **User Risk: High**, **User Risk: Medium** and **User Risk: Low**. Membership follows the engine and can't be edited by hand. The groups appear in the `groups` claim and in SCIM, so Access policies can use them.
-- **Cloudflare lists:** with Cloudflare One connected, turn on the **FlareID high risk users**, **medium risk users** and **low risk users** lists under List sync. They update whenever someone's level changes.
+- **Cloudflare lists:** with Cloudflare connected, turn on the **FlareID high risk users**, **medium risk users** and **low risk users** lists under List sync. They update whenever someone's level changes.
 
 ## If every Super Admin is locked out
 

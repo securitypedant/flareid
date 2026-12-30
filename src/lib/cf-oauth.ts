@@ -57,6 +57,12 @@ export const CF_OAUTH_SCOPES = [
   "zone-waf.write",
   "firewall-services.write",
   "zone-settings.write",
+  // Access applications that protect a Worker directly have no hostname of
+  // their own: the Worker's Custom Domain or workers.dev address is read for
+  // the launch link.
+  // Metadata Read is the narrowest Workers scope, and the one the dashboard's
+  // scope picker offers (it has no plain "Workers Scripts Read").
+  "workers-scripts.metadata_read",
   "offline_access",
 ];
 
@@ -95,6 +101,7 @@ export const CF_OAUTH_SCOPE_GROUPS: { title: string; scopes: [id: string, name: 
       ["zone-waf.write", "Zone WAF Write"],
     ],
   },
+  { title: "Developer Platform", scopes: [["workers-scripts.metadata_read", "Workers: Metadata Read"]] },
   {
     title: "DNS & Zones",
     scopes: [

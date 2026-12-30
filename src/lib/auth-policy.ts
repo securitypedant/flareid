@@ -168,6 +168,32 @@ export async function policyForUser(env: Env, userId: number): Promise<AuthPolic
 }
 
 /**
+ * Why a person gets the policy they get, for the console's policy test: every
+ * policy one of their groups carries, in the order they are tried, with the
+ * groups that brought each one; the first is applied, and with none it is the
+ * default. Mirrors policyForUser.
+ */
+export async function explainPolicyFor(env: Env, userId: number): Promise<{ applied: AuthPolicyRow | null; byDefault: boolean; candidates: { policy: AuthPolicyRow; groups: string[] }[]; groups: string[] }> {
+  const names = await getUserGroupNames(env, userId);
+  const candidates: { policy: AuthPolicyRow; groups: string[] }[] = [];
+  if (names.length) {
+    const { results } = await env.DB.prepare(
+      `SELECT ap.*, g.name AS group_name FROM auth_policies ap JOIN auth_policy_groups apg ON apg.policy_id = ap.id JOIN groups g ON g.id = apg.group_id
+        WHERE g.name IN (SELECT value FROM json_each(?)) ORDER BY ap.priority, ap.id, g.name`
+    )
+      .bind(JSON.stringify(names))
+      .all<AuthPolicyRow & { group_name: string }>();
+    for (const { group_name, ...policy } of results) {
+      const found = candidates.find((x) => x.policy.id === policy.id);
+      if (found) found.groups.push(group_name);
+      else candidates.push({ policy, groups: [group_name] });
+    }
+  }
+  const applied = candidates[0]?.policy ?? (await env.DB.prepare("SELECT * FROM auth_policies WHERE is_default = 1 LIMIT 1").first<AuthPolicyRow>());
+  return { applied: applied ?? null, byDefault: candidates.length === 0, candidates, groups: names };
+}
+
+/**
  * Whether this user must use a second factor: their policy decides, for
  * administrators as for everyone else. Secure by default - a fresh install
  * puts Super Admins in "Password and a second factor" (migration 0022) - but
@@ -175,6 +201,8 @@ export async function policyForUser(env: Env, userId: number): Promise<AuthPolic
  */
 export async function mfaRequiredFor(env: Env, userId: number): Promise<boolean> {
   if ((await policyForUser(env, userId))?.requirement === "mfa") return true;
+  // "Require MFA" set on the account itself, whatever the policy says.
+  if ((await env.DB.prepare("SELECT mfa_required FROM users WHERE id = ?").bind(userId).first<{ mfa_required: number }>())?.mfa_required) return true;
   // A risk level can ask for a second factor every time (lib/risk.ts levels policy).
   const { riskPolicyFor } = await import("./risk.js");
   return (await riskPolicyFor(env, userId)).policy?.signIn === "mfa";

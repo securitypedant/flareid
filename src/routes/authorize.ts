@@ -1,3 +1,4 @@
+import { PASSWORD_CHANGE_PATH, passwordChangeHolds } from "../lib/password-state.js";
 import { canSignIn } from "../lib/admin-roles.js";
 import { claimGroupsFromParameter } from "../lib/oidc.js";
 import { isAdministrator, secondFactorGate } from "../lib/auth-policy.js";
@@ -313,6 +314,11 @@ async function authorizeEndpoint(c: Context<{ Bindings: Env }>, params: URLSearc
       if (prompts.has("none")) return fail("interaction_required", "Multi-factor enrolment is required.");
       const resumeFlowId = await storeLoginFlow(c.env, { kind: "oidc", request: pendingRequest, resumeFor: user.id });
       return c.redirect(`/account/mfa/setup?resume=${resumeFlowId}`, 302);
+    } else if (await passwordChangeHolds(c.env, user, session.amr)) {
+      // The password has to be changed first: park the request the same way.
+      if (prompts.has("none")) return fail("interaction_required", "A password change is required.");
+      const resumeFlowId = await storeLoginFlow(c.env, { kind: "oidc", request: pendingRequest, resumeFor: user.id });
+      return c.redirect(`${PASSWORD_CHANGE_PATH}?resume=${resumeFlowId}`, 302);
     } else {
       const policy = await appPolicy(c.env, client.policy_id);
       if (await appPostureDenied(c.env, policy, c.req.raw, user.id)) {

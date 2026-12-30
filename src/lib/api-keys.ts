@@ -145,7 +145,22 @@ export function listApiKeys(env: Env): Promise<ApiKeyRow[]> {
     .then((r) => r.results);
 }
 
-/** Renames a key and/or replaces its permission set. The secret itself never changes - rotation is delete + recreate by design. */
+/**
+ * Replaces a live key's secret in place: same id, name, permissions and expiry
+ * (so anything that points at the key, such as a SCIM source, keeps working
+ * with the new value), and the old value stops working at once. Null when the
+ * key is unknown or revoked.
+ */
+export async function rollApiKey(env: Env, id: number): Promise<CreatedApiKey | null> {
+  const token = `${KEY_PREFIX}${randomToken(24)}`;
+  const prefix = keyDisplayPrefix(token);
+  const done = await env.DB.prepare("UPDATE api_keys SET key_hash = ?, prefix = ?, last_used_at = NULL WHERE id = ? AND revoked_at IS NULL")
+    .bind(await sha256Hex(token), prefix, id)
+    .run();
+  return done.meta.changes ? { id, token, prefix } : null;
+}
+
+/** Renames a key and/or replaces its permission set. The secret changes only through rollApiKey. */
 export async function updateApiKey(env: Env, id: number, opts: { name: string; scopes: ApiScope[] }): Promise<void> {
   await env.DB.prepare("UPDATE api_keys SET name = ?, scopes = ? WHERE id = ? AND revoked_at IS NULL").bind(opts.name, JSON.stringify(opts.scopes), id).run();
 }

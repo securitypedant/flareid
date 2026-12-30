@@ -1,3 +1,4 @@
+import { sourceFieldsOf, sourceForKey, syncScimUsersGroup, writtenFields, type ScimSourceRow } from "../lib/scim-sources.js";
 import { Hono, type Context } from "hono";
 import type { Env } from "../env.js";
 import { accessFor, adminRoleGroupIds, adminRoleGroupNames, grantsAdminRoleGroup } from "../lib/admin-roles.js";
@@ -110,6 +111,23 @@ async function holdsAdminRole(env: Env, userId: number): Promise<boolean> {
 
 function requireAdminFor(c: Context<{ Bindings: Env }>, what: string) {
   if (!hasScope(c.get("apiActor").scopes, "admin")) throw new ScimError(403, `${what} requires an admin-scoped key.`);
+}
+
+/** The inbound source this request writes as: the one tied to its API key (made on first use); null for a person's token. */
+async function feedOf(c: Context<{ Bindings: Env }>): Promise<ScimSourceRow | null> {
+  const actor = c.get("apiActor");
+  return actor.kind === "key" && actor.keyId ? sourceForKey(c.env, actor.keyId, actor.label.replace(/^api-key:/, "")) : null;
+}
+
+/** What a log entry about an inbound write records of where it came from, so the SCIM log can be filtered by source. */
+async function sourceTag(c: Context<{ Bindings: Env }>): Promise<{ source?: string; source_id?: number }> {
+  const feed = await feedOf(c);
+  return feed ? { source: feed.name, source_id: feed.id } : {};
+}
+
+/** An account or group an administrator detached takes nothing more from its source. */
+function refuseDetached(row: { source_detached: number }, name: string) {
+  if (row.source_detached) throw new ScimError(409, `"${name}" has been detached from its SCIM source in FlareID, so changes from the source are refused. An administrator can attach it again.`, "mutability");
 }
 
 // ---------------------------------------------------------------- discovery
@@ -429,7 +447,35 @@ function mergedCustomAttributes(currentJson: string | null | undefined, custom: 
   return JSON.stringify(attrs);
 }
 
-async function applyColumns(env: Env, userId: number, cols: Record<string, string | null>, emails: UserEmailInput[] | undefined, phones?: UserPhoneInput[] | undefined, photo?: string | null) {
+async function applyColumns(
+  env: Env,
+  userId: number,
+  cols: Record<string, string | null>,
+  emails: UserEmailInput[] | undefined,
+  phones?: UserPhoneInput[] | undefined,
+  photo?: string | null,
+  own?: { feed: ScimSourceRow | null; before: UserRow | null; created?: boolean }
+) {
+  if (own?.feed) {
+    // The source owns what it writes: record the fields, before the bookkeeping columns join them.
+    const fields = new Set([...(own.before ? sourceFieldsOf(own.before) : []), ...writtenFields(cols, { emails, phones, photo }, own.before?.custom_attributes), ...(own.created ? ["upn"] : [])]);
+    if (cols.status !== undefined) {
+      const sourceSaysActive = cols.status === "active";
+      cols.source_active = sourceSaysActive ? "1" : "0";
+      const b = own.before;
+      // An administrator's activation stands against the source's "inactive"
+      // until its end time (or until they end it): the source's word is kept
+      // in source_active, and the account stays as the administrator set it.
+      const standing = Boolean(b && b.status === "active" && b.status_override && (!b.active_until || Date.parse(b.active_until) > Date.now()));
+      if (!sourceSaysActive && standing) delete cols.status;
+      else {
+        cols.status_override = "0";
+        if (!sourceSaysActive) cols.active_until = null;
+      }
+    }
+    cols.source_feed_id = String(own.feed.id);
+    cols.source_fields = JSON.stringify([...fields].sort());
+  }
   const keys = Object.keys(cols);
   if (keys.length > 0) {
     await env.DB.prepare(`UPDATE users SET ${keys.map((k) => `${k} = ?`).join(", ")}, updated_at = ? WHERE id = ?`)
@@ -457,6 +503,7 @@ async function applyColumns(env: Env, userId: number, cols: Record<string, strin
     if (photo === null) await deleteUserPhoto(env, userId);
     else await applyInboundPhoto(env, userId, photo);
   }
+  if (own?.feed) await syncScimUsersGroup(env, userId);
   // Deactivation over SCIM takes effect now, the same as in the console.
   if (cols.status === "disabled") {
     await revokeAllSessionsForUser(env, userId);
@@ -485,12 +532,13 @@ scimServer.post("/scim/v2/Users", requireScope("directory:write"), async (c) => 
   try {
     const matched = await correlateUser(c.env, { upn, cols, emails });
     if (matched) {
+      refuseDetached(matched.user, matched.user.upn);
       if (await holdsAdminRole(c.env, matched.user.id)) requireAdminFor(c, "Changing an account that holds an admin role");
       const merged = mergedCustomAttributes(matched.user.custom_attributes, custom);
       if (merged !== undefined) cols.custom_attributes = merged;
       await assertNoAdminRoleGrant(c, matched.user, { ...cols, ...(emails ? { email: emails.find((e) => e.primary)?.value ?? emails[0]?.value ?? null } : {}) });
-      await applyColumns(c.env, matched.user.id, cols, emails, phones, photo);
-      await logAudit(c.env, auditActor(c.get("apiActor")), "scim.user_correlated", matched.user.upn, { key: matched.key }, c.req.raw);
+      await applyColumns(c.env, matched.user.id, cols, emails, phones, photo, { feed: await feedOf(c), before: matched.user });
+      await logAudit(c.env, auditActor(c.get("apiActor")), "scim.user_correlated", matched.user.upn, { key: matched.key, ...(await sourceTag(c)) }, c.req.raw);
       const fresh = (await getUserByExternalId(c.env, matched.user.external_id))!;
       downstream(c, () => pushUserAndRules(c.env, matched.user, fresh), "update", fresh.upn);
       return c.json(await userResource(c.env, fresh), 200, { Location: `${base(c.env)}/Users/${fresh.external_id}` });
@@ -538,15 +586,16 @@ scimServer.post("/scim/v2/Users", requireScope("directory:write"), async (c) => 
   )
     .bind(upn, local, local, externalId, await defaultSchemaId(c.env, "user"), now, now)
     .first<{ id: number }>();
-  await applyColumns(c.env, inserted!.id, cols, emails, phones, photo);
+  await applyColumns(c.env, inserted!.id, cols, emails, phones, photo, { feed: await feedOf(c), before: null, created: true });
   const user = (await getUserByExternalId(c.env, externalId))!;
-  await logAudit(c.env, auditActor(c.get("apiActor")), "scim.user_created", upn, undefined, c.req.raw);
+  await logAudit(c.env, auditActor(c.get("apiActor")), "scim.user_created", upn, await sourceTag(c), c.req.raw);
   downstream(c, () => pushUserAndRules(c.env, null, user), "create", upn);
   return c.json(await userResource(c.env, user), 201, { Location: `${base(c.env)}/Users/${externalId}` });
 });
 
 async function guardedUser(c: Context<{ Bindings: Env }>): Promise<UserRow> {
   const user = await loadUser(c);
+  refuseDetached(user, user.upn);
   if (await holdsAdminRole(c.env, user.id)) requireAdminFor(c, "Changing an account that holds an admin role");
   return user;
 }
@@ -570,8 +619,8 @@ scimServer.put("/scim/v2/Users/:id", requireScope("directory:write"), async (c) 
   const merged = mergedCustomAttributes(user.custom_attributes, custom);
   if (merged !== undefined) cols.custom_attributes = merged;
   await assertNoAdminRoleGrant(c, user, { ...cols, ...(emails ? { email: emails.find((e) => e.primary)?.value ?? emails[0]?.value ?? null } : {}) });
-  await applyColumns(c.env, user.id, cols, emails, phones, photo);
-  await logAudit(c.env, auditActor(c.get("apiActor")), "scim.user_replaced", user.upn, undefined, c.req.raw);
+  await applyColumns(c.env, user.id, cols, emails, phones, photo, { feed: await feedOf(c), before: user });
+  await logAudit(c.env, auditActor(c.get("apiActor")), "scim.user_replaced", user.upn, await sourceTag(c), c.req.raw);
   const fresh = (await getUserByExternalId(c.env, user.external_id))!;
   downstream(c, () => pushUserAndRules(c.env, user, fresh), "update", fresh.upn);
   return c.json(await userResource(c.env, fresh));
@@ -619,8 +668,8 @@ scimServer.patch("/scim/v2/Users/:id", requireScope("directory:write"), async (c
   const merged = mergedCustomAttributes(user.custom_attributes, custom);
   if (merged !== undefined) cols.custom_attributes = merged;
   await assertNoAdminRoleGrant(c, user, { ...cols, ...(emails ? { email: emails.find((e) => e.primary)?.value ?? emails[0]?.value ?? null } : {}) });
-  await applyColumns(c.env, user.id, cols, emails, phones, photo);
-  await logAudit(c.env, auditActor(c.get("apiActor")), "scim.user_patched", user.upn, { ops: body.Operations.length }, c.req.raw);
+  await applyColumns(c.env, user.id, cols, emails, phones, photo, { feed: await feedOf(c), before: user });
+  await logAudit(c.env, auditActor(c.get("apiActor")), "scim.user_patched", user.upn, { ops: body.Operations.length, ...(await sourceTag(c)) }, c.req.raw);
   const fresh = (await getUserByExternalId(c.env, user.external_id))!;
   downstream(c, () => pushUserAndRules(c.env, user, fresh), "update", fresh.upn);
   return c.json(await userResource(c.env, fresh));
@@ -629,7 +678,7 @@ scimServer.patch("/scim/v2/Users/:id", requireScope("directory:write"), async (c
 scimServer.delete("/scim/v2/Users/:id", requireScope("directory:write"), async (c) => {
   const user = await guardedUser(c);
   await c.env.DB.batch([...(await scimDeprovisionStatements(c.env, "user", user.id, user.upn)), ...deleteUserStatements(c.env, user.id)]);
-  await logAudit(c.env, auditActor(c.get("apiActor")), "scim.user_deleted", user.upn, undefined, c.req.raw);
+  await logAudit(c.env, auditActor(c.get("apiActor")), "scim.user_deleted", user.upn, await sourceTag(c), c.req.raw);
   // The row (and its links) is gone now; the queue still names the remote objects.
   downstream(c, async () => { const r = await drainScimDeprovisionQueue(c.env); return r.failed ? { ok: false, error: `${r.remaining} queued` } : { ok: true }; }, "delete", user.upn);
   return c.body(null, 204);
@@ -641,6 +690,7 @@ async function loadGroup(c: Context<{ Bindings: Env }>, write = false): Promise<
   const group = await c.env.DB.prepare("SELECT * FROM groups WHERE id = ?").bind(Number(c.req.param("id"))).first<GroupRow>();
   if (!group) throw new ScimError(404, "No such group.");
   if (write && group.system) throw new ScimError(400, `"${group.name}" is a system group; it cannot be changed via SCIM.`);
+  if (write) refuseDetached(group, group.name);
   if (write && (group.name === SUPER_ADMINS_GROUP || (await adminRoleGroupIds(c.env)).has(group.id))) requireAdminFor(c, `Changing ${group.name}, an admin role group`);
   return group;
 }
@@ -711,8 +761,17 @@ async function groupHasAdminMember(env: Env, groupId: number, roleGroups: Set<nu
  * of its operations in one batch, so a later failing operation leaves nothing
  * half-applied (RFC 7644 3.5.2 - PATCH is all or nothing).
  */
-async function memberStatements(env: Env, group: GroupRow, add: number[], remove: number[] | "all", c?: Context<{ Bindings: Env }>): Promise<D1PreparedStatement[]> {
+async function memberStatements(env: Env, group: GroupRow, add: number[], remove: number[] | "all", c?: Context<{ Bindings: Env }>, feed?: ScimSourceRow | null): Promise<D1PreparedStatement[]> {
   if (group.rule) throw new ScimError(400, "This is a dynamic group: its membership is its rule.", "mutability");
+  if (feed) {
+    // A source's write concerns the members the source placed: people an
+    // administrator added here stay, whatever list the source sends.
+    const owned: D1PreparedStatement[] = [env.DB.prepare("UPDATE groups SET source_feed_id = ? WHERE id = ? AND source_feed_id IS NULL").bind(feed.id, group.id)];
+    if (remove === "all") owned.push(env.DB.prepare("DELETE FROM group_members WHERE group_id = ? AND by_source = 1").bind(group.id));
+    else for (const id of remove) owned.push(env.DB.prepare("DELETE FROM group_members WHERE group_id = ? AND user_id = ? AND by_source = 1").bind(group.id, id));
+    for (const id of add) owned.push(env.DB.prepare("INSERT INTO group_members (group_id, user_id, by_source) VALUES (?, ?, 1) ON CONFLICT(group_id, user_id) DO UPDATE SET by_source = 1").bind(group.id, id));
+    return owned;
+  }
   // Replacing or clearing the member list acts on every member - including any administrator.
   if (remove === "all" && c && !hasScope(c.get("apiActor").scopes, "admin")) {
     if (await groupHasAdminMember(env, group.id, await adminRoleGroupIds(env)))
@@ -725,8 +784,8 @@ async function memberStatements(env: Env, group: GroupRow, add: number[], remove
   return stmts;
 }
 
-async function setMembers(env: Env, group: GroupRow, add: number[], remove: number[] | "all", c?: Context<{ Bindings: Env }>) {
-  const stmts = await memberStatements(env, group, add, remove, c);
+async function setMembers(env: Env, group: GroupRow, add: number[], remove: number[] | "all", c?: Context<{ Bindings: Env }>, feed?: ScimSourceRow | null) {
+  const stmts = await memberStatements(env, group, add, remove, c, feed);
   if (stmts.length) await env.DB.batch(stmts);
 }
 
@@ -739,9 +798,10 @@ scimServer.post("/scim/v2/Groups", requireScope("directory:write"), async (c) =>
   // the name would break ensureWatchlistGroup and borrow its meaning downstream.
   if (RESERVED_GROUP_NAMES.includes(name)) throw new ScimError(400, `"${name}" is reserved for the built-in risk groups.`, "invalidValue");
   if (await c.env.DB.prepare("SELECT 1 FROM groups WHERE name = ?").bind(name).first()) throw new ScimError(409, "A group with that displayName already exists.", "uniqueness");
-  const row = await c.env.DB.prepare("INSERT INTO groups (name, description, rule) VALUES (?, NULL, '') RETURNING *").bind(name).first<GroupRow>();
-  await setMembers(c.env, row!, await memberIds(c, body.members ?? []), []);
-  await logAudit(c.env, auditActor(c.get("apiActor")), "scim.group_created", name, undefined, c.req.raw);
+  const feed = await feedOf(c);
+  const row = await c.env.DB.prepare("INSERT INTO groups (name, description, rule, source_feed_id) VALUES (?, NULL, '', ?) RETURNING *").bind(name, feed?.id ?? null).first<GroupRow>();
+  await setMembers(c.env, row!, await memberIds(c, body.members ?? []), [], undefined, feed);
+  await logAudit(c.env, auditActor(c.get("apiActor")), "scim.group_created", name, await sourceTag(c), c.req.raw);
   downstream(c, () => pushGroupCurrent(c.env, row!), "create", name);
   return c.json(await groupResource(c.env, row!), 201, { Location: `${base(c.env)}/Groups/${row!.id}` });
 });
@@ -754,9 +814,11 @@ scimServer.put("/scim/v2/Groups/:id", requireScope("directory:write"), async (c)
   // Everything is resolved and checked before anything is written.
   const stmts: D1PreparedStatement[] = [];
   if (body.displayName && body.displayName !== group.name) stmts.push(c.env.DB.prepare("UPDATE groups SET name = ? WHERE id = ?").bind(body.displayName.trim(), group.id));
-  if (body.members !== undefined) stmts.push(...(await memberStatements(c.env, group, await memberIds(c, body.members), "all", c)));
+  const feed = await feedOf(c);
+  if (feed) stmts.push(c.env.DB.prepare("UPDATE groups SET source_feed_id = ? WHERE id = ? AND source_feed_id IS NULL").bind(feed.id, group.id));
+  if (body.members !== undefined) stmts.push(...(await memberStatements(c.env, group, await memberIds(c, body.members), "all", c, feed)));
   if (stmts.length) await c.env.DB.batch(stmts);
-  await logAudit(c.env, auditActor(c.get("apiActor")), "scim.group_replaced", group.name, undefined, c.req.raw);
+  await logAudit(c.env, auditActor(c.get("apiActor")), "scim.group_replaced", group.name, await sourceTag(c), c.req.raw);
   const replaced = await loadGroup(c);
   downstream(c, () => pushGroupAndRemoved(c.env, replaced, membersBefore), "update", replaced.name);
   return c.json(await groupResource(c.env, (await loadGroup(c))!));
@@ -767,7 +829,8 @@ scimServer.patch("/scim/v2/Groups/:id", requireScope("directory:write"), async (
   const body = await c.req.json<{ schemas?: string[]; Operations?: { op?: string; path?: string; value?: unknown }[] }>();
   if (!body.schemas?.includes(PATCH_OP) || !Array.isArray(body.Operations)) throw new ScimError(400, "Expected a PatchOp message.", "invalidSyntax");
   const membersBefore = await explicitMembers(c.env, group.id);
-  const stmts: D1PreparedStatement[] = [];
+  const feed = await feedOf(c);
+  const stmts: D1PreparedStatement[] = feed ? [c.env.DB.prepare("UPDATE groups SET source_feed_id = ? WHERE id = ? AND source_feed_id IS NULL").bind(feed.id, group.id)] : [];
   for (const op of body.Operations) {
     const kind = String(op.op ?? "").toLowerCase();
     const path = op.path ?? "";
@@ -780,22 +843,22 @@ scimServer.patch("/scim/v2/Groups/:id", requireScope("directory:write"), async (
     }
     if (path === "members" || (!path && typeof value === "object" && value && "members" in value)) {
       const list = Array.isArray(value) ? value : ((value as { members?: { value?: string }[] })?.members ?? []);
-      if (kind === "add") stmts.push(...(await memberStatements(c.env, group, await memberIds(c, list), [])));
-      else if (kind === "replace") stmts.push(...(await memberStatements(c.env, group, await memberIds(c, list), "all", c)));
-      else if (kind === "remove") stmts.push(...(await memberStatements(c.env, group, [], list.length ? await memberIds(c, list) : "all", c)));
+      if (kind === "add") stmts.push(...(await memberStatements(c.env, group, await memberIds(c, list), [], undefined, feed)));
+      else if (kind === "replace") stmts.push(...(await memberStatements(c.env, group, await memberIds(c, list), "all", c, feed)));
+      else if (kind === "remove") stmts.push(...(await memberStatements(c.env, group, [], list.length ? await memberIds(c, list) : "all", c, feed)));
       else throw new ScimError(400, `Unsupported PATCH op "${op.op}".`, "invalidSyntax");
       continue;
     }
     // members[value eq "<id>"] - the form Azure AD and others use for removal.
     const one = /^members\[value eq "([^"]+)"\]$/.exec(path);
     if (one && kind === "remove") {
-      stmts.push(...(await memberStatements(c.env, group, [], await memberIds(c, [{ value: one[1] }]))));
+      stmts.push(...(await memberStatements(c.env, group, [], await memberIds(c, [{ value: one[1] }]), undefined, feed)));
       continue;
     }
     throw new ScimError(400, `Unsupported PATCH path "${path}".`, "invalidPath");
   }
   if (stmts.length) await c.env.DB.batch(stmts);
-  await logAudit(c.env, auditActor(c.get("apiActor")), "scim.group_patched", group.name, { ops: body.Operations.length }, c.req.raw);
+  await logAudit(c.env, auditActor(c.get("apiActor")), "scim.group_patched", group.name, { ops: body.Operations.length, ...(await sourceTag(c)) }, c.req.raw);
   const patched = await loadGroup(c);
   downstream(c, () => pushGroupAndRemoved(c.env, patched, membersBefore), "update", patched.name);
   return c.json(await groupResource(c.env, await loadGroup(c)));
@@ -811,7 +874,7 @@ scimServer.delete("/scim/v2/Groups/:id", requireScope("directory:write"), async 
     c.env.DB.prepare("DELETE FROM group_members WHERE group_id = ?").bind(group.id),
     c.env.DB.prepare("DELETE FROM groups WHERE id = ?").bind(group.id),
   ]);
-  await logAudit(c.env, auditActor(c.get("apiActor")), "scim.group_deleted", group.name, undefined, c.req.raw);
+  await logAudit(c.env, auditActor(c.get("apiActor")), "scim.group_deleted", group.name, await sourceTag(c), c.req.raw);
   downstream(c, async () => {
     const d = await drainScimDeprovisionQueue(c.env);
     const u = await pushUsersById(c.env, membersBefore);

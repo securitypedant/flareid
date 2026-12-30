@@ -1,4 +1,4 @@
-# Cloudflare One
+# Cloudflare
 
 Connect FlareID to your Cloudflare One (Zero Trust) account to share identity signals both ways: keep Gateway lists in step with the directory, use Cloudflare's risk scores at sign-in, and protect the admin console with Access.
 
@@ -30,9 +30,10 @@ The first time, register FlareID as an OAuth client in Cloudflare. Each FlareID 
      - Intel Read (`intel.read`)
      - Firewall Services Write (`firewall-services.write`)
      - Zone WAF Write (`zone-waf.write`)
+     - Workers: Metadata Read (`workers-scripts.metadata_read`)
      - Zone Read (`zone.read`)
      - Zone Settings Write (`zone-settings.write`)
-2. Copy the client ID and secret. In FlareID, go to **Integrations → Cloudflare One**, open the set-up steps under **Connect with Cloudflare**, and save them. You can set them instead as the Worker variables `CF_OAUTH_CLIENT_ID` and `CF_OAUTH_CLIENT_SECRET`, or with `PUT /api/v1/integrations/cloudflare-one/oauth-client`.
+2. Copy the client ID and secret. In FlareID, go to **Integrations → Cloudflare**, open the set-up steps under **Connect with Cloudflare**, and save them. You can set them instead as the Worker variables `CF_OAUTH_CLIENT_ID` and `CF_OAUTH_CLIENT_SECRET`, or with `PUT /api/v1/integrations/cloudflare-one/oauth-client`.
 3. Select **Connect with Cloudflare**, sign in, pick the account and approve.
 
 **Disconnect** revokes FlareID's access at Cloudflare. You can also remove it in Cloudflare.
@@ -40,7 +41,7 @@ The first time, register FlareID as an OAuth client in Cloudflare. Each FlareID 
 ## Connect with an API token
 
 1. In the Cloudflare dashboard, create an API token with **Zero Trust: Edit** on the account.
-2. In FlareID, go to **Integrations → Cloudflare One**.
+2. In FlareID, go to **Integrations → Cloudflare**.
 3. Enter the **Account ID** and **API token**, and save.
 
 A saved token replaces a Connect with Cloudflare connection.
@@ -83,7 +84,7 @@ This pairs naturally with [Cloudflare Access](cloudflare-access.md): FlareID sta
 
 ## Risk
 
-The [risk engine](risk.md) replaces the old risk watchlist. People it rates High, Medium or Low are in the built-in **User Risk** groups, and the three risk lists above push them to Cloudflare. Cloudflare's own Zero Trust risk level is one of its signals. The **High risk** card on this page lists who is High; setting someone there makes them at least High.
+The [risk engine](risk.md) replaces the old risk watchlist. People it rates High, Medium or Low are in the built-in **User Risk** groups, and the three risk lists above push them to Cloudflare. Cloudflare's own Zero Trust risk level is one of its signals. The **High risk** card under **Security → Risk engine** lists who is High; setting someone there makes them at least High.
 
 ## Sign-in checks
 
@@ -104,6 +105,6 @@ Set it up in this order:
 
 1. In Zero Trust, add a self-hosted Access application for your FlareID hostname **with the path `admin`**. Protecting the whole hostname blocks FlareID's sign-in pages, and with them every app that signs in through FlareID.
 2. Allow your administrators in its policy, and give it a **second login method** as well as FlareID, such as a One-time PIN for a few admin emails. That is your way in if FlareID ever can't sign you in.
-3. Copy the application's **AUD tag** and your team name into **Integrations → Cloudflare One → Put the admin console behind Access**, then open the console *through* the Access application and save. FlareID refuses to save from a request that didn't come through it, so you can't lock yourself out.
+3. Copy the application's **AUD tag** and your team name into **Integrations → Cloudflare → Put the admin console behind Access**, then open the console *through* the Access application and save. FlareID refuses to save from a request that didn't come through it, so you can't lock yourself out.
 
 To turn it off, clear both fields and save.
