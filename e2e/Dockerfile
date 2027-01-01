@@ -23,5 +23,11 @@ RUN npm ci
 
 COPY . .
 
+# wrangler dev otherwise fills request.cf with the host's real network. On a CI
+# runner that is a cloud provider, so every sign-in scores the risk engine's
+# "hosting network" signal until the lab users are asked for a second factor.
+# Off, every sign-in comes from wrangler's fixed placeholder network instead.
+ENV CLOUDFLARE_CF_FETCH_ENABLED=false
+
 EXPOSE 8787
 ENTRYPOINT ["sh", "e2e/entrypoint.sh"]
