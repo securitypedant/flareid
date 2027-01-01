@@ -62,8 +62,14 @@ export function isValidMappingTarget(resource: string, target: string): boolean 
 /** The fixed list shown in the console picker, before any custom.* entries. */
 export const USER_MAPPING_TARGETS = ["upn", "display_name", "given_name", "family_name", "job_title", "department", "employee_number", "hire_date", "employment_status", "employment_type", "location", "source_id", "active", "manager", "emails"];
 
-export async function listScimMappings(env: Env, resource = "user", enabledOnly = false): Promise<ScimMapping[]> {
-  const rows = await listMappings(env, { channel: "scim-in", owner: "", resource, enabledOnly });
+/** The mapping owner of an inbound source's own rows; "" is the "any source" set, which every source uses. */
+export function scimMappingOwner(sourceId?: number | null): string {
+  return sourceId ? String(sourceId) : "";
+}
+
+/** One set as stored: a source's own rows (`sourceId`), or the rows for any source. */
+export async function listScimMappings(env: Env, resource = "user", enabledOnly = false, sourceId?: number | null): Promise<ScimMapping[]> {
+  const rows = await listMappings(env, { channel: "scim-in", owner: scimMappingOwner(sourceId), resource, enabledOnly });
   return rows.map((r) => ({ id: r.id, resource: r.resource, target: r.target, expression: r.expression, position: r.position, enabled: r.enabled }));
 }
 
@@ -73,28 +79,46 @@ export interface ScimMappingInput {
   enabled?: boolean;
 }
 
-/** Validates every row, then replaces the resource's whole set. */
-export async function replaceScimMappings(env: Env, resource: string, rows: ScimMappingInput[]): Promise<void> {
-  const now = new Date().toISOString();
+type CleanMapping = { target: string; expression: string; enabled: number };
+
+function cleanMappingRows(resource: string, rows: ScimMappingInput[], where = ""): CleanMapping[] {
   const seen = new Set<string>();
-  const clean: { target: string; expression: string; enabled: number }[] = [];
+  const clean: CleanMapping[] = [];
   for (const row of rows) {
     const target = String(row.target ?? "").trim();
     const expression = String(row.expression ?? "").trim();
     if (!target || !expression) throw new ScimMappingError("Every mapping needs a target field and an expression.");
     if (!isValidMappingTarget(resource, target)) throw new ScimMappingError(`"${target}" is not a field a user mapping can feed.`);
-    if (seen.has(target)) throw new ScimMappingError(`"${target}" is mapped more than once.`);
+    if (seen.has(target)) throw new ScimMappingError(`"${target}" is mapped more than once${where}.`);
     seen.add(target);
     parseExpression(expression);
     clean.push({ target, expression, enabled: row.enabled === false ? 0 : 1 });
   }
-  await env.DB.batch([
-    env.DB.prepare("DELETE FROM mappings WHERE channel = 'scim-in' AND owner = '' AND resource = ?").bind(resource),
-    ...clean.map((r, i) =>
-      env.DB.prepare("INSERT INTO mappings (direction, channel, owner, resource, target, expression, position, enabled, created_at, updated_at) VALUES ('in', 'scim-in', '', ?, ?, ?, ?, ?, ?, ?)")
-        .bind(resource, r.target, r.expression, i, r.enabled, now, now)
-    ),
-  ]);
+  return clean;
+}
+
+/**
+ * Validates every row of every set, then replaces those sets together. Each
+ * set is a source's own rows, or (sourceId null) the rows for any source;
+ * `where` names a set in a refusal.
+ */
+export async function replaceScimMappingSets(env: Env, resource: string, sets: { sourceId: number | null; rows: ScimMappingInput[]; where?: string }[]): Promise<void> {
+  const now = new Date().toISOString();
+  const clean = sets.map((s) => ({ owner: scimMappingOwner(s.sourceId), rows: cleanMappingRows(resource, s.rows, s.where ? ` for ${s.where}` : "") }));
+  await env.DB.batch(
+    clean.flatMap((set) => [
+      env.DB.prepare("DELETE FROM mappings WHERE channel = 'scim-in' AND owner = ? AND resource = ?").bind(set.owner, resource),
+      ...set.rows.map((r, i) =>
+        env.DB.prepare("INSERT INTO mappings (direction, channel, owner, resource, target, expression, position, enabled, created_at, updated_at) VALUES ('in', 'scim-in', ?, ?, ?, ?, ?, ?, ?, ?)")
+          .bind(set.owner, resource, r.target, r.expression, i, r.enabled, now, now)
+      ),
+    ])
+  );
+}
+
+/** Replaces one set: a source's own rows (`sourceId`), or the rows for any source. */
+export function replaceScimMappings(env: Env, resource: string, rows: ScimMappingInput[], sourceId?: number | null): Promise<void> {
+  return replaceScimMappingSets(env, resource, [{ sourceId: sourceId ?? null, rows }]);
 }
 
 export interface MappedUser {
@@ -127,10 +151,14 @@ function coerceEmails(v: unknown): UserEmailInput[] {
  * Evaluates the enabled user mappings over `doc` (the incoming body, or for
  * PATCH the body merged onto the current resource). `partial` is PATCH
  * semantics: an expression yielding nothing leaves the field alone. On a full
- * write (POST/PUT) nothing yields an empty/cleared field instead.
+ * write (POST/PUT) nothing yields an empty/cleared field instead. The rows
+ * are those for any source plus the writing source's own; where both set the
+ * same field, the source's row wins.
  */
-export async function applyUserMappings(env: Env, doc: unknown, opts: { partial: boolean }): Promise<MappedUser> {
-  const mappings = await listScimMappings(env, "user", true);
+export async function applyUserMappings(env: Env, doc: unknown, opts: { partial: boolean; sourceId?: number | null }): Promise<MappedUser> {
+  const own = opts.sourceId ? await listScimMappings(env, "user", true, opts.sourceId) : [];
+  const ownTargets = new Set(own.map((m) => m.target));
+  const mappings = [...(await listScimMappings(env, "user", true)).filter((m) => !ownTargets.has(m.target)), ...own];
   const out: MappedUser = { cols: {} };
   for (const m of mappings) {
     let value: unknown;
@@ -228,16 +256,50 @@ export async function getCorrelationKeys(env: Env): Promise<CorrelationKey[]> {
   }
 }
 
-/** Replaces the ordered key list; unknown keys are rejected, not dropped. */
-export async function setCorrelationKeys(env: Env, keys: string[]): Promise<void> {
+function cleanCorrelationKeys(keys: string[]): string[] {
   const clean = keys.map((k) => k.trim()).filter(Boolean);
   for (const k of clean) {
     if (!(CORRELATION_KEYS as readonly string[]).includes(k)) throw new ScimMappingError(`"${k}" is not a correlation key - use ${CORRELATION_KEYS.join(", ")}.`);
   }
-  await setSetting(env, CORRELATION_SETTING, JSON.stringify([...new Set(clean)]));
+  return [...new Set(clean)];
+}
+
+function parseCorrelationKeys(raw: string | null | undefined): CorrelationKey[] {
+  if (!raw) return [];
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed.filter((k): k is CorrelationKey => (CORRELATION_KEYS as readonly string[]).includes(String(k))) : [];
+  } catch {
+    return [];
+  }
+}
+
+/** Replaces the ordered key list for any source; unknown keys are rejected, not dropped. */
+export async function setCorrelationKeys(env: Env, keys: string[]): Promise<void> {
+  await setSetting(env, CORRELATION_SETTING, JSON.stringify(cleanCorrelationKeys(keys)));
+}
+
+/** A source's own keys as stored; empty when it has none and uses the keys for any source. */
+export async function getSourceCorrelationKeys(env: Env, sourceId: number): Promise<CorrelationKey[]> {
+  const row = await env.DB.prepare("SELECT correlation_keys FROM scim_sources WHERE id = ?").bind(sourceId).first<{ correlation_keys: string | null }>();
+  return parseCorrelationKeys(row?.correlation_keys);
+}
+
+/** Sets a source's own ordered keys; an empty list puts it back on the keys for any source. */
+export async function setSourceCorrelationKeys(env: Env, sourceId: number, keys: string[]): Promise<void> {
+  const clean = cleanCorrelationKeys(keys);
+  await env.DB.prepare("UPDATE scim_sources SET correlation_keys = ? WHERE id = ?").bind(clean.length ? JSON.stringify(clean) : null, sourceId).run();
+}
+
+/** The keys an inbound write is matched with: the writing source's own, else those for any source. */
+export async function effectiveCorrelationKeys(env: Env, sourceId?: number | null): Promise<CorrelationKey[]> {
+  const own = sourceId ? await getSourceCorrelationKeys(env, sourceId) : [];
+  return own.length ? own : getCorrelationKeys(env);
 }
 
 export interface CorrelationInput {
+  /** The source writing, whose own keys (when it has any) are the ones tried. */
+  sourceId?: number | null;
   upn: string;
   cols: Record<string, string | null>;
   emails: UserEmailInput[] | undefined;
@@ -250,7 +312,7 @@ export interface CorrelationInput {
  * into a 409, since guessing would merge two people.
  */
 export async function correlateUser(env: Env, input: CorrelationInput): Promise<{ user: UserRow; key: CorrelationKey } | null> {
-  for (const key of await getCorrelationKeys(env)) {
+  for (const key of await effectiveCorrelationKeys(env, input.sourceId)) {
     const ids = new Set<number>();
     if (key === "upn") {
       const row = await env.DB.prepare("SELECT id FROM users WHERE upn = ?").bind(input.upn).first<{ id: number }>();

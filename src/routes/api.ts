@@ -20,6 +20,7 @@ import "../api/backup.js";
 import "../api/ssf.js";
 import { auditActor, bootstrapTokenValid } from "../lib/api-auth.js";
 import { createApiKey, hasScope, isApiScope, type ApiScope } from "../lib/api-keys.js";
+import { getScimSource } from "../lib/scim-sources.js";
 import { importDirectory, type DirectoryBundle } from "../lib/directory-import.js";
 import { isEmailConfigured, recipientFor } from "../lib/email.js";
 import { assertPolicyExists } from "../lib/auth-policy.js";
@@ -50,7 +51,7 @@ import { SUPER_ADMINS_GROUP } from "../lib/middleware.js";
 import { syncAll, testScimConnection } from "../lib/scim-client.js";
 import { getAppName, getDisabledAlgorithms, isSetupCompleted, normalizeDisabledAlgorithms, setDisabledAlgorithms } from "../lib/settings.js";
 import { getCollisionPolicy, listMappings, replaceMappings, setCollisionPolicy, validateJitTarget, validateOidcClaimTarget, validateScimOutTarget } from "../lib/mappings.js";
-import { CORRELATION_KEYS, getCorrelationKeys, getMasteredFields, isValidMappingTarget, listScimMappings, MASTERING_FIELDS, replaceScimMappings, setCorrelationKeys, setMasteredFields } from "../lib/scim-mapping.js";
+import { CORRELATION_KEYS, getCorrelationKeys, getSourceCorrelationKeys, setSourceCorrelationKeys, getMasteredFields, isValidMappingTarget, listScimMappings, MASTERING_FIELDS, replaceScimMappings, setCorrelationKeys, setMasteredFields } from "../lib/scim-mapping.js";
 import { createScimTarget, deleteScimTarget, getScimTarget, listScimTargets, updateScimTarget } from "../lib/scim-targets.js";
 import type { GroupRow, OAuthClientRow, SamlServiceProviderRow, UserRow } from "../lib/types.js";
 import { normalizeCertPem } from "../lib/saml/x509.js";
@@ -534,10 +535,10 @@ defineRoute({
 
 defineRoute({
   method: "get", path: "/api/v1/clients", tag: "OIDC clients", permission: "oidc:read", summary: "List OIDC clients",
-  response: z.object({ clients: z.array(z.object({ id: z.number(), client_id: z.string(), name: z.string(), redirect_uris: z.array(z.string()), id_token_signed_response_alg: z.enum(ID_TOKEN_ALGS), assigned_groups: z.array(z.number()), created_at: z.string() })) }),
+  response: z.object({ clients: z.array(z.object({ id: z.number(), client_id: z.string(), name: z.string(), redirect_uris: z.array(z.string()), logo_uri: z.string().nullable(), id_token_signed_response_alg: z.enum(ID_TOKEN_ALGS), assigned_groups: z.array(z.number()), created_at: z.string() })) }),
 }, async (c) => {
   const { results } = await c.env.DB.prepare(
-    "SELECT id, client_id, name, redirect_uris, id_token_signed_response_alg, access_mode, assigned_groups, assigned_users, require_mfa, requestable, policy_id, created_at FROM oauth_clients ORDER BY name"
+    "SELECT id, client_id, name, redirect_uris, logo_uri, id_token_signed_response_alg, access_mode, assigned_groups, assigned_users, require_mfa, requestable, policy_id, created_at FROM oauth_clients ORDER BY name"
   ).all<Omit<OAuthClientRow, "client_secret_hash">>();
 
   return c.json({
@@ -546,6 +547,7 @@ defineRoute({
       client_id: cl.client_id,
       name: cl.name,
       redirect_uris: JSON.parse(cl.redirect_uris) as string[],
+      logo_uri: cl.logo_uri || null,
       id_token_signed_response_alg: isIdTokenAlg(cl.id_token_signed_response_alg) ? cl.id_token_signed_response_alg : "RS256",
       access_mode: cl.access_mode,
       assigned_groups: parseAssignedGroupIds(cl.assigned_groups),
@@ -586,6 +588,7 @@ defineRoute({
     frontchannel_logout_uri: z.string().optional(),
     backchannel_logout_uri: z.string().optional(),
     initiate_login_uri: z.string().optional(),
+    logo_uri: z.string().optional().openapi({ description: "The app's icon: an https image address; empty clears it. To upload an image instead, see the icon operations." }),
     id_token_signed_response_alg: z.enum(ID_TOKEN_ALGS).optional().openapi({ description: "How this client's id_tokens are signed (default RS256)." }),
     assigned_groups: z.array(z.number()).nullable().optional().openapi({ description: "Group ids (static or dynamic) assigned to this app. On update, omitted keeps the current assignment." }),
     access_mode: z.enum(["everyone", "restricted"]).optional().openapi({ description: "restricted = only assigned users/groups reach the app; default for new apps." }),
@@ -608,6 +611,7 @@ defineRoute({
     frontchannel_logout_uri?: string;
     backchannel_logout_uri?: string;
     initiate_login_uri?: string;
+    logo_uri?: string;
     id_token_signed_response_alg?: string;
     assigned_groups?: number[] | null;
     access_mode?: "everyone" | "restricted";
@@ -636,6 +640,8 @@ defineRoute({
   if (body.backchannel_logout_uri && !bcl) return c.json(badRequest("backchannel_logout_uri must be an https URL."), 400);
   const init = body.initiate_login_uri === undefined ? undefined : validFrontchannelUri(String(body.initiate_login_uri).trim());
   if (body.initiate_login_uri && !init) return c.json(badRequest("initiate_login_uri must be an https URL."), 400);
+  const logo = body.logo_uri === undefined ? undefined : validFrontchannelUri(String(body.logo_uri).trim());
+  if (body.logo_uri && !logo) return c.json(badRequest("logo_uri must be an https URL."), 400);
   if (body.id_token_signed_response_alg !== undefined && !isIdTokenAlg(body.id_token_signed_response_alg)) {
     return c.json(badRequest(`id_token_signed_response_alg must be one of ${ID_TOKEN_ALGS.join(", ")}.`), 400);
   }
@@ -681,6 +687,7 @@ defineRoute({
     if (fcl !== undefined) await c.env.DB.prepare("UPDATE oauth_clients SET frontchannel_logout_uri = ? WHERE client_id = ?").bind(fcl, clientId).run();
     if (bcl !== undefined) await c.env.DB.prepare("UPDATE oauth_clients SET backchannel_logout_uri = ? WHERE client_id = ?").bind(bcl, clientId).run();
     if (init !== undefined) await c.env.DB.prepare("UPDATE oauth_clients SET initiate_login_uri = ? WHERE client_id = ?").bind(init, clientId).run();
+  if (logo !== undefined) await c.env.DB.prepare("UPDATE oauth_clients SET logo_uri = ? WHERE client_id = ?").bind(logo, clientId).run();
     if (idTokenAlg) await c.env.DB.prepare("UPDATE oauth_clients SET id_token_signed_response_alg = ? WHERE id = ?").bind(idTokenAlg, existing.id).run();
     if (assigned !== undefined) await c.env.DB.prepare("UPDATE oauth_clients SET assigned_groups = ? WHERE id = ?").bind(assigned, existing.id).run();
     if (assignedUsers !== undefined) await c.env.DB.prepare("UPDATE oauth_clients SET assigned_users = ? WHERE id = ?").bind(assignedUsers, existing.id).run();
@@ -707,6 +714,7 @@ defineRoute({
   if (fcl !== undefined) await c.env.DB.prepare("UPDATE oauth_clients SET frontchannel_logout_uri = ? WHERE client_id = ?").bind(fcl, clientId).run();
   if (bcl !== undefined) await c.env.DB.prepare("UPDATE oauth_clients SET backchannel_logout_uri = ? WHERE client_id = ?").bind(bcl, clientId).run();
   if (init !== undefined) await c.env.DB.prepare("UPDATE oauth_clients SET initiate_login_uri = ? WHERE client_id = ?").bind(init, clientId).run();
+  if (logo !== undefined) await c.env.DB.prepare("UPDATE oauth_clients SET logo_uri = ? WHERE client_id = ?").bind(logo, clientId).run();
   if (idTokenAlg) await c.env.DB.prepare("UPDATE oauth_clients SET id_token_signed_response_alg = ? WHERE client_id = ?").bind(idTokenAlg, clientId).run();
   if (assigned !== undefined) await c.env.DB.prepare("UPDATE oauth_clients SET assigned_groups = ? WHERE client_id = ?").bind(assigned, clientId).run();
   if (assignedUsers !== undefined) await c.env.DB.prepare("UPDATE oauth_clients SET assigned_users = ? WHERE client_id = ?").bind(assignedUsers, clientId).run();
@@ -913,27 +921,33 @@ defineRoute({
 defineRoute({
   method: "get", path: "/api/v1/scim/mappings", tag: "SCIM", permission: "scim:read", summary: "List inbound attribute mappings",
   description:
-    "The expressions that rewrite fields on users an upstream provisioner creates or updates over the SCIM server API. Fields with no mapping keep the standard SCIM attribute mapping.",
+    "The expressions that rewrite fields on users an upstream provisioner creates or updates over the SCIM server API. Fields with no mapping keep the standard SCIM attribute mapping. Without `source_id`, the rows that apply to every source; with it, that inbound source's own rows, which are added to those and win where both set the same field.",
+  query: z.object({ source_id: z.string().optional() }),
+  errors: [404],
   response: z.object({ mappings: z.array(z.object({ target: z.string(), expression: z.string(), enabled: z.boolean() })) }),
 }, async (c) => {
-  const mappings = await listScimMappings(c.env, "user");
+  const sourceId = Number(c.req.query("source_id")) || null;
+  if (sourceId && !(await getScimSource(c.env, sourceId))) return c.json({ error: "not_found", message: "No such SCIM source." }, 404);
+  const mappings = await listScimMappings(c.env, "user", false, sourceId);
   return c.json({ mappings: mappings.map((m) => ({ target: m.target, expression: m.expression, enabled: m.enabled })) });
 });
 
 defineRoute({
   method: "put", path: "/api/v1/scim/mappings", tag: "SCIM", permission: "scim:write", summary: "Replace the inbound attribute mappings",
   description:
-    "The whole set at once, in evaluation order. Each `target` is a user field: a column name (display_name, department, ...), `upn`, `active`, `manager`, `emails`, or `custom.<key>`. An expression yielding nothing clears its field on PUT and leaves it alone on PATCH.",
-  body: z.object({ mappings: z.array(z.object({ target: z.string(), expression: z.string().min(1), enabled: z.boolean().optional() })) }),
-  errors: [400],
+    "The whole set at once, in evaluation order. Each `target` is a user field: a column name (display_name, department, ...), `upn`, `active`, `manager`, `emails`, or `custom.<key>`. An expression yielding nothing clears its field on PUT and leaves it alone on PATCH. Without `source_id` the rows apply to every source; with it they are that source's own, added to the rows for every source and winning where both set the same field.",
+  body: z.object({ source_id: z.number().int().optional(), mappings: z.array(z.object({ target: z.string(), expression: z.string().min(1), enabled: z.boolean().optional() })) }),
+  errors: [400, 404],
 }, async (c) => {
-  const body = await readJson<{ mappings?: { target: string; expression: string; enabled?: boolean }[] }>(c);
+  const body = await readJson<{ source_id?: number; mappings?: { target: string; expression: string; enabled?: boolean }[] }>(c);
+  const source = body.source_id ? await getScimSource(c.env, Number(body.source_id)) : null;
+  if (body.source_id && !source) return c.json({ error: "not_found", message: "No such SCIM source." }, 404);
   try {
-    await replaceScimMappings(c.env, "user", body.mappings ?? []);
+    await replaceScimMappings(c.env, "user", body.mappings ?? [], source?.id);
   } catch (e) {
     return c.json(badRequest(e instanceof Error ? e.message : String(e)), 400);
   }
-  await logAudit(c.env, auditActor(c.get("apiActor")), "settings.scim_mappings_changed", undefined, { count: (body.mappings ?? []).length }, c.req.raw);
+  await logAudit(c.env, auditActor(c.get("apiActor")), "settings.scim_mappings_changed", source?.name, { count: (body.mappings ?? []).length, ...(source ? { source: source.name, source_id: source.id } : {}) }, c.req.raw);
   return c.json({ ok: true });
 });
 
@@ -1016,23 +1030,33 @@ defineRoute({
 
 defineRoute({
   method: "get", path: "/api/v1/scim/correlation", tag: "SCIM", permission: "scim:read", summary: "List the inbound correlation keys",
-  description: `Ordered match keys tried when an inbound create's userName is new - the first key matching one existing user adopts the account instead of conflicting. Valid keys: ${CORRELATION_KEYS.join(", ")}.`,
+  description: `Ordered match keys tried when an inbound create's userName is new - the first key matching one existing user adopts the account instead of conflicting. Without \`source_id\`, the keys for any source; with it, that source's own keys (empty when it has none and uses those for any source). Valid keys: ${CORRELATION_KEYS.join(", ")}.`,
+  query: z.object({ source_id: z.string().optional() }),
+  errors: [404],
   response: z.object({ keys: z.array(z.string()) }),
-}, async (c) => c.json({ keys: await getCorrelationKeys(c.env) }));
+}, async (c) => {
+  const sourceId = Number(c.req.query("source_id")) || null;
+  if (!sourceId) return c.json({ keys: await getCorrelationKeys(c.env) });
+  if (!(await getScimSource(c.env, sourceId))) return c.json({ error: "not_found", message: "No such SCIM source." }, 404);
+  return c.json({ keys: await getSourceCorrelationKeys(c.env, sourceId) });
+});
 
 defineRoute({
   method: "put", path: "/api/v1/scim/correlation", tag: "SCIM", permission: "scim:write", summary: "Replace the inbound correlation keys",
-  description: `The ordered list, empty to refuse every duplicate. Valid keys: ${CORRELATION_KEYS.join(", ")}.`,
-  body: z.object({ keys: z.array(z.string()) }),
-  errors: [400],
+  description: `The ordered list, empty to refuse every duplicate. With \`source_id\` the keys are that inbound source's own and are used instead of those for any source; an empty list puts the source back on the keys for any source. Valid keys: ${CORRELATION_KEYS.join(", ")}.`,
+  body: z.object({ source_id: z.number().int().optional(), keys: z.array(z.string()) }),
+  errors: [400, 404],
 }, async (c) => {
-  const body = await readJson<{ keys?: string[] }>(c);
+  const body = await readJson<{ source_id?: number; keys?: string[] }>(c);
+  const source = body.source_id ? await getScimSource(c.env, Number(body.source_id)) : null;
+  if (body.source_id && !source) return c.json({ error: "not_found", message: "No such SCIM source." }, 404);
   try {
-    await setCorrelationKeys(c.env, body.keys ?? []);
+    if (source) await setSourceCorrelationKeys(c.env, source.id, body.keys ?? []);
+    else await setCorrelationKeys(c.env, body.keys ?? []);
   } catch (e) {
     return c.json(badRequest(e instanceof Error ? e.message : String(e)), 400);
   }
-  await logAudit(c.env, auditActor(c.get("apiActor")), "settings.scim_correlation_changed", undefined, { keys: body.keys ?? [] }, c.req.raw);
+  await logAudit(c.env, auditActor(c.get("apiActor")), "settings.scim_correlation_changed", source?.name, { keys: body.keys ?? [], ...(source ? { source: source.name, source_id: source.id } : {}) }, c.req.raw);
   return c.json({ ok: true });
 });
 
@@ -1159,6 +1183,7 @@ function spJson(sp: SamlServiceProviderRow) {
     want_authn_requests_signed: sp.want_authn_requests_signed === 1,
     signing_certs: JSON.parse(sp.signing_certs) as string[],
     slo_url: sp.slo_url,
+    logo_uri: sp.logo_uri || null,
     encryption_cert: sp.encryption_cert,
     encrypt_assertions: sp.encrypt_assertions === 1,
     access_mode: sp.access_mode,
@@ -1224,6 +1249,7 @@ interface SpUpsertBody {
   want_authn_requests_signed?: boolean;
   signing_certs?: string[];
   slo_url?: string | null;
+  logo_uri?: string;
   encryption_cert?: string | null;
   encrypt_assertions?: boolean;
   encryption_policy?: { content?: string; transport?: string; digest?: string; mgf?: string | null } | null;
@@ -1262,6 +1288,7 @@ defineRoute({
     want_authn_requests_signed: z.boolean().optional(),
     signing_certs: z.array(z.string()).optional(),
     slo_url: z.string().nullable().optional(),
+    logo_uri: z.string().optional().openapi({ description: "The app's icon: an https image address; empty clears it. To upload an image instead, see the icon operations." }),
     encryption_cert: z.string().nullable().optional(),
     encrypt_assertions: z.boolean().optional(),
     encryption_policy: z.object({
@@ -1331,6 +1358,8 @@ defineRoute({
 
   const sloUrl = body.slo_url !== undefined ? (body.slo_url ? String(body.slo_url).trim() : null) : (existing?.slo_url ?? null);
   if (sloUrl && !sloUrl.startsWith("https://")) return c.json(badRequest("slo_url must be https."), 400);
+  const logo = body.logo_uri === undefined ? undefined : validFrontchannelUri(String(body.logo_uri).trim());
+  if (body.logo_uri && !logo) return c.json(badRequest("logo_uri must be an https URL."), 400);
   const encryptionCert = body.encryption_cert !== undefined ? (body.encryption_cert ? normalizeCertPem(body.encryption_cert) : null) : (existing?.encryption_cert ?? null);
   if (body.encryption_cert && !encryptionCert) return c.json(badRequest("encryption_cert could not be parsed."), 400);
   const encrypt = body.encrypt_assertions ?? existing?.encrypt_assertions === 1;
@@ -1372,6 +1401,7 @@ defineRoute({
   const assigned = body.assigned_groups === undefined ? undefined : Array.isArray(body.assigned_groups) ? JSON.stringify(body.assigned_groups.filter((n) => Number.isInteger(n))) : null;
   const assignedUsers = body.assigned_users === undefined ? undefined : Array.isArray(body.assigned_users) ? JSON.stringify(body.assigned_users.filter((n) => Number.isInteger(n))) : null;
   const writeAccess = async (id: number) => {
+    if (logo !== undefined) await c.env.DB.prepare("UPDATE saml_service_providers SET logo_uri = ? WHERE id = ?").bind(logo || null, id).run();
     if (assigned !== undefined) await c.env.DB.prepare("UPDATE saml_service_providers SET assigned_groups = ? WHERE id = ?").bind(assigned, id).run();
     if (assignedUsers !== undefined) await c.env.DB.prepare("UPDATE saml_service_providers SET assigned_users = ? WHERE id = ?").bind(assignedUsers, id).run();
     if (body.access_mode !== undefined) await c.env.DB.prepare("UPDATE saml_service_providers SET access_mode = ? WHERE id = ?").bind(body.access_mode, id).run();

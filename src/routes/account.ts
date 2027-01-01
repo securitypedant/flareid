@@ -58,6 +58,7 @@ import { bindFlowToUser, deleteLoginFlow, getLoginFlow, isSealedFlowId } from ".
 import { finishOidcAuthorize, respondAuthorize } from "./authorize.js";
 import { safeNextPath } from "./login.js";
 import { deleteTrustedDevicesForUser, listTrustedDevices, revokeTrustedDevice } from "../lib/trusted-devices.js";
+import { allowAppIcons, appIcon, appLabel } from "../lib/app-icons.js";
 import { cancelAccessRequest, decideAccessRequest, getAccessRequest, listAccessRequests, myAccessHistory, myAccessRequests, requestAccess, requestableApps, requestableGroups, type AccessTargetType } from "../lib/access.js";
 import { groupRolesMap } from "../lib/admin-roles.js";
 import { isGroupManager, managedGroups } from "../lib/group-managers.js";
@@ -361,10 +362,7 @@ account.get("/account/applications", async (c) => {
       .filter((a) => a.granting_group_id !== null && myGroupSet.has(a.granting_group_id))
       .map((a) => ({ key: `access:${a.id}`, name: a.name, logo: "" as string | null, href: accessAppHref(a), kind: "Access" })),
   ];
-  // External client logos need their exact URLs admitted to img-src for this
-  // response - security-headers reads the marker (same as the sign-in page).
-  const logos = [...new Set(launchpad.map((a) => a.logo).filter((u): u is string => Boolean(u)))];
-  if (logos.length) c.header("X-FlareID-Img-Src", logos.join(" "));
+  allowAppIcons(c, launchpad.map((a) => a.logo));
 
   const organise = c.req.query("organise") === "1";
   const { sections, placements } = await listAppSections(c.env, user.id);
@@ -376,9 +374,7 @@ account.get("/account/applications", async (c) => {
 
   const card = (a: (typeof launchpad)[number]) => {
     const inner = `
-      <div style="width:40px; height:40px; border-radius:10px; background:var(--fi-surface); border:1px solid var(--fi-line); display:flex; align-items:center; justify-content:center; margin-bottom:10px; flex-shrink:0;">
-        ${a.logo ? `<img src="${escapeHtml(a.logo)}" alt="" style="width:26px; height:26px; object-fit:contain;" data-hide-on-error />` : `<span style="font-weight:650; font-size:1rem; color:var(--fi-accent);">${escapeHtml(a.name.trim().charAt(0).toUpperCase() || "?")}</span>`}
-      </div>
+      <div style="margin-bottom:10px;">${appIcon(a.logo, a.name, "lg")}</div>
       <div style="font-weight:600; font-size:0.9rem; color:var(--fi-ink); line-height:1.25; overflow-wrap:anywhere; word-break:break-word; display:-webkit-box; -webkit-line-clamp:3; -webkit-box-orient:vertical; overflow:hidden;">${escapeHtml(a.name)}</div>
       <div class="muted" style="font-size:0.72rem; margin-top:5px; letter-spacing:0.03em; text-transform:uppercase;">${a.kind}</div>`;
     // Organising: the tile carries a picker for its section instead of launching.
@@ -495,11 +491,12 @@ account.get("/account/access", async (c) => {
     managedGroups(c.env, user.id),
     myAccessHistory(c.env, user.id),
   ]);
+  allowAppIcons(c, [...myRequests, ...membershipEvents].map((r) => r.target_logo));
   const kindBadge = (t: string) => `<span class="badge">${t === "group" ? "Group" : t === "oidc_app" ? "OIDC app" : t === "saml_app" ? "SAML app" : "Access app"}</span>`;
   // Requests and membership changes, newest first, in one timeline.
   const history = [
     ...myRequests.map((r) => ({ at: r.created_at, html: `<tr>
-      <td>${escapeHtml(r.target_name)} ${kindBadge(r.target_type)}${r.reason ? `<br/><span class="muted" style="font-size:12px;">${escapeHtml(r.reason)}</span>` : ""}</td>
+      <td>${r.target_type === "group" ? escapeHtml(r.target_name) : appLabel(r.target_logo, r.target_name)} ${kindBadge(r.target_type)}${r.reason ? `<br/><span class="muted" style="font-size:12px;">${escapeHtml(r.reason)}</span>` : ""}</td>
       <td class="muted">Requested</td>
       <td class="muted">${ts(r.created_at)}</td>
       <td><span class="badge badge-status ${r.status === "pending" ? "badge-pending" : r.status === "approved" ? "badge-active" : "badge-disabled"}">${{ pending: "Waiting", approved: "Approved", denied: "Denied", cancelled: "Withdrawn" }[r.status] ?? r.status}</span>${
@@ -508,7 +505,7 @@ account.get("/account/access", async (c) => {
       <td>${r.status === "pending" ? `<form method="POST" action="/account/access/requests/${r.id}/cancel">${iconButton("xmark", "Withdraw request", { danger: true })}</form>` : ""}</td>
     </tr>` })),
     ...membershipEvents.map((e) => ({ at: e.at, html: `<tr>
-      <td>${escapeHtml(e.target_name || "(deleted)")} ${kindBadge(e.target_type)}</td>
+      <td>${e.target_type === "group" ? escapeHtml(e.target_name || "(deleted)") : appLabel(e.target_logo, e.target_name || "(deleted)")} ${kindBadge(e.target_type)}</td>
       <td class="muted">${e.action === "added" ? "Access granted" : "Access removed"}</td>
       <td class="muted">${ts(e.at)}</td>
       <td><span class="badge badge-status ${e.action === "added" ? "badge-active" : "badge-disabled"}">${e.action === "added" ? "Added" : "Removed"}</span></td>
@@ -810,16 +807,17 @@ account.get("/account/security", async (c) => {
       : "",
   ].join("");
   const { results: connectedApps } = await c.env.DB.prepare(
-    `SELECT DISTINCT oc.id, oc.name FROM access_tokens at
+    `SELECT DISTINCT oc.id, oc.name, oc.logo_uri FROM access_tokens at
      JOIN oauth_clients oc ON oc.client_id = at.client_id
      WHERE at.user_id = ? AND at.expires_at > ?
      UNION
-     SELECT DISTINCT oc.id, oc.name FROM refresh_tokens rt
+     SELECT DISTINCT oc.id, oc.name, oc.logo_uri FROM refresh_tokens rt
      JOIN oauth_clients oc ON oc.client_id = rt.client_id
      WHERE rt.user_id = ? AND rt.revoked_at IS NULL`
   )
     .bind(user.id, new Date().toISOString(), user.id)
-    .all<{ id: number; name: string }>();
+    .all<{ id: number; name: string; logo_uri: string | null }>();
+  allowAppIcons(c, connectedApps.map((a) => a.logo_uri));
 
   return c.html(
     layout(
@@ -926,7 +924,7 @@ account.get("/account/security", async (c) => {
                   ${connectedApps
                     .map(
                       (app) => `<tr>
-                        <td>${escapeHtml(app.name)}</td>
+                        <td>${appLabel(app.logo_uri, app.name)}</td>
                         <td><form method="POST" action="/account/apps/${app.id}/revoke" ${confirmAttrs(`You will need to sign in again the next time you use ${app.name}.`, { title: `Revoke access for ${app.name}?`, action: "Revoke access", danger: true })}>${iconButton("logOut", "Revoke access", { danger: true })}</form></td>
                       </tr>`
                     )

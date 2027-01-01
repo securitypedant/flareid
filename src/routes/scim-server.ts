@@ -369,7 +369,7 @@ interface ScimUserBody {
  * onto the current resource for PATCH, where `partial` keeps an expression
  * yielding nothing from clearing the field.
  */
-async function columnsFrom(env: Env, body: ScimUserBody, opts?: { doc?: unknown; partial?: boolean }): Promise<{ cols: Record<string, string | null>; emails: UserEmailInput[] | undefined; phones: UserPhoneInput[] | undefined; custom: Record<string, string | null> | undefined; userName: string | undefined; photo: string | null | undefined }> {
+async function columnsFrom(env: Env, body: ScimUserBody, opts?: { doc?: unknown; partial?: boolean; sourceId?: number | null }): Promise<{ cols: Record<string, string | null>; emails: UserEmailInput[] | undefined; phones: UserPhoneInput[] | undefined; custom: Record<string, string | null> | undefined; userName: string | undefined; photo: string | null | undefined }> {
   const cols: Record<string, string | null> = {};
   if (body.externalId !== undefined) cols.source_id = String(body.externalId) || null;
   if (body.name?.givenName !== undefined) cols.given_name = String(body.name.givenName);
@@ -405,7 +405,7 @@ async function columnsFrom(env: Env, body: ScimUserBody, opts?: { doc?: unknown;
   let custom: Record<string, string | null> | undefined;
   let userName: string | undefined;
   try {
-    const mapped = await applyUserMappings(env, opts?.doc ?? body, { partial: opts?.partial ?? false });
+    const mapped = await applyUserMappings(env, opts?.doc ?? body, { partial: opts?.partial ?? false, sourceId: opts?.sourceId });
     Object.assign(cols, mapped.cols);
     if (mapped.emails !== undefined) emails = mapped.emails;
     if (mapped.custom) custom = mapped.custom;
@@ -516,7 +516,7 @@ async function applyColumns(
 
 scimServer.post("/scim/v2/Users", requireScope("directory:write"), async (c) => {
   const body = await c.req.json<ScimUserBody>();
-  const { cols, emails, phones, custom, userName: mappedName, photo } = await columnsFrom(c.env, body);
+  const { cols, emails, phones, custom, userName: mappedName, photo } = await columnsFrom(c.env, body, { sourceId: (await feedOf(c))?.id });
   const userName = String(mappedName ?? body.userName ?? "").trim().toLowerCase();
   if (!userName) throw new ScimError(400, "userName is required.", "invalidSyntax");
   // Any sign-in name is a valid SCIM userName: a user@domain UPN (the domain
@@ -530,7 +530,7 @@ scimServer.post("/scim/v2/Users", requireScope("directory:write"), async (c) => 
   // conflicting - a rehired person, a feed re-pointed at this IdP. The first
   // configured key with a match decides; several matches on one key is a 409.
   try {
-    const matched = await correlateUser(c.env, { upn, cols, emails });
+    const matched = await correlateUser(c.env, { upn, cols, emails, sourceId: (await feedOf(c))?.id });
     if (matched) {
       refuseDetached(matched.user, matched.user.upn);
       if (await holdsAdminRole(c.env, matched.user.id)) requireAdminFor(c, "Changing an account that holds an admin role");
@@ -615,7 +615,7 @@ async function assertNoAdminRoleGrant(c: Context<{ Bindings: Env }>, user: UserR
 scimServer.put("/scim/v2/Users/:id", requireScope("directory:write"), async (c) => {
   const user = await guardedUser(c);
   const body = await c.req.json<ScimUserBody>();
-  const { cols, emails, phones, custom, photo } = await columnsFrom(c.env, body);
+  const { cols, emails, phones, custom, photo } = await columnsFrom(c.env, body, { sourceId: (await feedOf(c))?.id });
   const merged = mergedCustomAttributes(user.custom_attributes, custom);
   if (merged !== undefined) cols.custom_attributes = merged;
   await assertNoAdminRoleGrant(c, user, { ...cols, ...(emails ? { email: emails.find((e) => e.primary)?.value ?? emails[0]?.value ?? null } : {}) });
@@ -664,7 +664,7 @@ scimServer.patch("/scim/v2/Users/:id", requireScope("directory:write"), async (c
   // can combine the changed attribute with untouched ones. `partial` keeps an
   // expression that yields nothing from clearing its field.
   const doc = mergeScimBody(await userResource(c.env, user), patchBody);
-  const { cols, emails, phones, custom, photo } = await columnsFrom(c.env, patchBody, { doc, partial: true });
+  const { cols, emails, phones, custom, photo } = await columnsFrom(c.env, patchBody, { doc, partial: true, sourceId: (await feedOf(c))?.id });
   const merged = mergedCustomAttributes(user.custom_attributes, custom);
   if (merged !== undefined) cols.custom_attributes = merged;
   await assertNoAdminRoleGrant(c, user, { ...cols, ...(emails ? { email: emails.find((e) => e.primary)?.value ?? emails[0]?.value ?? null } : {}) });

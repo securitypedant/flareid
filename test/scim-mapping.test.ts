@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { SELF, env } from "cloudflare:test";
 import { apiCall, BASE, bootstrapInstance, resetDatabase } from "./helpers.js";
 import { createSession } from "../src/lib/sessions.js";
+import { createScimSource, deleteScimSource } from "../src/lib/scim-sources.js";
 import { evalExpression, parseExpression, ExprError } from "../src/lib/expr.js";
 
 beforeEach(resetDatabase);
@@ -187,6 +188,119 @@ describe("inbound attribute mappings", () => {
     expect(res.body.detail).toContain("ambiguous");
 
     expect((await apiCall("/api/v1/scim/correlation", { token: apiKey, method: "PUT", body: { keys: ["bogus"] } })).status).toBe(400);
+  });
+
+  it("mappings are per source: a source's rows add to those for any source and win per field", async () => {
+    const { apiKey } = await setMappings([
+      { target: "department", expression: '"Any dept"' },
+      { target: "job_title", expression: '"Any title"' },
+    ]);
+    const mk = async (name: string) => {
+      const made = await createScimSource(env, name, "admin@horizon.test");
+      return { id: made.source.id, token: made.token };
+    };
+    const okta = await mk("Okta");
+    const hr = await mk("HR");
+
+    expect((await apiCall("/api/v1/scim/mappings", { token: apiKey, method: "PUT", body: { source_id: 9999, mappings: [] } })).status).toBe(404);
+    expect((await apiCall("/api/v1/scim/mappings?source_id=9999", { token: apiKey })).status).toBe(404);
+    const own = [{ target: "job_title", expression: '"From Okta"' }];
+    expect((await apiCall("/api/v1/scim/mappings", { token: apiKey, method: "PUT", body: { source_id: okta.id, mappings: own } })).status).toBe(200);
+    expect((await apiCall(`/api/v1/scim/mappings?source_id=${okta.id}`, { token: apiKey })).body.mappings).toEqual([{ ...own[0], enabled: true }]);
+    expect((await apiCall(`/api/v1/scim/mappings?source_id=${hr.id}`, { token: apiKey })).body.mappings).toEqual([]);
+    expect((await apiCall("/api/v1/scim/mappings", { token: apiKey })).body.mappings).toHaveLength(2);
+
+    // Okta's own row wins for job_title and the any-source department still applies; HR gets both any-source rows.
+    expect((await scim(okta.token, "/Users", "POST", { userName: "o1@horizon.test" })).status).toBe(201);
+    expect((await scim(hr.token, "/Users", "POST", { userName: "h1@horizon.test" })).status).toBe(201);
+    const row = (u: string) => env.DB.prepare("SELECT job_title, department, location FROM users WHERE username = ?").bind(u).first<{ job_title: string | null; department: string | null; location: string | null }>();
+    expect(await row("o1")).toMatchObject({ job_title: "From Okta", department: "Any dept" });
+    expect(await row("h1")).toMatchObject({ job_title: "Any title", department: "Any dept" });
+
+    // The console lists every row with its source, and can be narrowed to one source.
+    const adminId = (await env.DB.prepare("SELECT id FROM users WHERE username = 'admin'").first<{ id: number }>())!.id;
+    const cookie = (await createSession(env, adminId, ["pwd", "mfa"], new Request(BASE))).setCookie.split(";")[0]!;
+    const get = async (q: string) => (await SELF.fetch(`${BASE}/admin/integrations/scim${q}`, { headers: { Cookie: cookie } })).text();
+    const all = await get("");
+    for (const text of ["Any dept", "Any title", "From Okta", 'name="scope" value="all"', `<option value="${okta.id}" selected>Okta</option>`]) expect(all).toContain(text);
+    const onlyOkta = await get(`?msource=${okta.id}`);
+    expect(onlyOkta).toContain("From Okta");
+    expect(onlyOkta).not.toContain("Any dept");
+    expect(onlyOkta).toContain(`name="scope" value="${okta.id}"`);
+    const onlyAny = await get("?msource=any");
+    expect(onlyAny).toContain("Any dept");
+    expect(onlyAny).not.toContain("From Okta");
+
+    const post = (body: string) => SELF.fetch(`${BASE}/admin/scim/mappings`, { method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded", Origin: BASE, Cookie: cookie }, body, redirect: "manual" });
+    const list = async (id?: number) => (await apiCall(`/api/v1/scim/mappings${id ? `?source_id=${id}` : ""}`, { token: apiKey })).body.mappings as { target: string; expression: string }[];
+
+    // Saving while narrowed to HR replaces HR's rows and leaves the others alone.
+    const filtered = await post(`scope=${hr.id}&map_source=${hr.id}&map_target=location&map_expr=%22HQ%22&map_enabled=1`);
+    expect(filtered.headers.get("Location")).toBe(`/admin/integrations/scim?msource=${hr.id}&saved=1#server`);
+    expect(await list(hr.id)).toEqual([{ target: "location", expression: '"HQ"', enabled: true }]);
+    expect(await list(okta.id)).toHaveLength(1);
+    expect(await list()).toHaveLength(2);
+
+    // Saving the whole table rewrites every set from the rows' Source column.
+    const whole = await post(
+      `scope=all&map_source=&map_target=department&map_expr=%22Any+dept%22&map_enabled=1` +
+        `&map_source=${okta.id}&map_target=department&map_expr=%22Okta+dept%22&map_enabled=1` +
+        `&map_source=${hr.id}&map_target=location&map_expr=%22HQ%22&map_enabled=1`
+    );
+    expect(whole.headers.get("Location")).toBe("/admin/integrations/scim?saved=1#server");
+    expect(await list()).toEqual([{ target: "department", expression: '"Any dept"', enabled: true }]);
+    expect(await list(okta.id)).toEqual([{ target: "department", expression: '"Okta dept"', enabled: true }]);
+    expect(await list(hr.id)).toHaveLength(1);
+
+    // The same field twice for one source is refused, and nothing is written.
+    const dup = await post(`scope=all&map_source=${okta.id}&map_target=location&map_expr=%22a%22&map_enabled=1&map_source=${okta.id}&map_target=location&map_expr=%22b%22&map_enabled=1`);
+    expect(decodeURIComponent(dup.headers.get("Location") ?? "")).toContain("mapped more than once for Okta");
+    expect(await list()).toHaveLength(1);
+
+    // Removing a source takes its rows with it.
+    await deleteScimSource(env, okta.id);
+    expect((await env.DB.prepare("SELECT COUNT(*) AS n FROM mappings WHERE channel = 'scim-in' AND owner = ?").bind(String(okta.id)).first<{ n: number }>())!.n).toBe(0);
+  });
+
+  it("correlation is per source, falling back to the keys for any source", async () => {
+    const { apiKey } = await bootstrapInstance({ domain: "horizon.test" });
+    const okta = await createScimSource(env, "Okta", "admin@horizon.test");
+    const hr = await createScimSource(env, "HR", "admin@horizon.test");
+    expect((await scim(apiKey, "/Users", "POST", { userName: "pat@horizon.test", [ENT]: { employeeNumber: "E7" } })).status).toBe(201);
+    expect((await scim(apiKey, "/Users", "POST", { userName: "sam@horizon.test", [ENT]: { employeeNumber: "E8" } })).status).toBe(201);
+
+    // Only Okta matches on employee number; HR has no keys and neither does "any source".
+    expect((await apiCall("/api/v1/scim/correlation", { token: apiKey, method: "PUT", body: { source_id: 9999, keys: [] } })).status).toBe(404);
+    expect((await apiCall("/api/v1/scim/correlation", { token: apiKey, method: "PUT", body: { source_id: okta.source.id, keys: ["bogus"] } })).status).toBe(400);
+    expect((await apiCall("/api/v1/scim/correlation", { token: apiKey, method: "PUT", body: { source_id: okta.source.id, keys: ["employee_number"] } })).status).toBe(200);
+    expect((await apiCall(`/api/v1/scim/correlation?source_id=${okta.source.id}`, { token: apiKey })).body.keys).toEqual(["employee_number"]);
+    expect((await apiCall(`/api/v1/scim/correlation?source_id=${hr.source.id}`, { token: apiKey })).body.keys).toEqual([]);
+    expect((await apiCall("/api/v1/scim/correlation", { token: apiKey })).body.keys).toEqual([]);
+
+    const users = async () => (await env.DB.prepare("SELECT COUNT(*) AS n FROM users").first<{ n: number }>())!.n;
+    const before = await users();
+    expect((await scim(hr.token, "/Users", "POST", { userName: "pat2@horizon.test", [ENT]: { employeeNumber: "E7" } })).status).toBe(201);
+    expect(await users()).toBe(before + 1);
+    // Two accounts now hold E7, so use E8 for Okta's adoption.
+    const adopted = await scim(okta.token, "/Users", "POST", { userName: "sam2@horizon.test", [ENT]: { employeeNumber: "E8" } });
+    expect(adopted.status).toBeLessThan(300);
+    expect(await users()).toBe(before + 1);
+
+    // The console saves every row of the Correlation table at once.
+    const adminId = (await env.DB.prepare("SELECT id FROM users WHERE username = 'admin'").first<{ id: number }>())!.id;
+    const cookie = (await createSession(env, adminId, ["pwd", "mfa"], new Request(BASE))).setCookie.split(";")[0]!;
+    const page = await (await SELF.fetch(`${BASE}/admin/integrations/scim`, { headers: { Cookie: cookie } })).text();
+    expect(page).toContain(`name="correlation_keys_${okta.source.id}" aria-label="Match keys for Okta" value="employee_number"`);
+    const res = await SELF.fetch(`${BASE}/admin/scim/correlation`, {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded", Origin: BASE, Cookie: cookie },
+      body: `correlation_keys=emails&correlation_keys_${okta.source.id}=&correlation_keys_${hr.source.id}=upn%2C+emails`,
+      redirect: "manual",
+    });
+    expect(res.headers.get("Location")).toBe("/admin/integrations/scim?saved=1#server");
+    expect((await apiCall("/api/v1/scim/correlation", { token: apiKey })).body.keys).toEqual(["emails"]);
+    expect((await apiCall(`/api/v1/scim/correlation?source_id=${okta.source.id}`, { token: apiKey })).body.keys).toEqual([]);
+    expect((await apiCall(`/api/v1/scim/correlation?source_id=${hr.source.id}`, { token: apiKey })).body.keys).toEqual(["upn", "emails"]);
   });
 
   it("the console form saves the same set the API reads", async () => {

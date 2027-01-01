@@ -199,13 +199,13 @@ defineRoute(
     summary: "Create a user",
     description:
       "New accounts are inactive unless `status` is `active`. Without `password`, the new-account password setting applies and the generated password is returned once. Giving someone an admin role group needs `*`.",
-    body: z.object({ ...UserWrite, username: z.string().optional(), domain: z.string().optional().openapi({ description: "Defaults to the default domain." }), identifier: z.string().optional().openapi({ description: "The sign-in name verbatim - a user@domain UPN, a bare handle, or +E.164 phone. Wins over username+domain." }), given_name: z.string(), password: z.string().optional() }),
+    body: z.object({ ...UserWrite, username: z.string().optional(), domain: z.string().optional().openapi({ description: "Defaults to the default domain." }), identifier: z.string().optional().openapi({ description: "The sign-in name verbatim - a user@domain UPN, a bare handle, or +E.164 phone. Wins over username+domain." }), given_name: z.string(), password: z.string().optional(), allow_breached_password: z.boolean().optional().openapi({ description: "Accept a password that appears in known breaches, which is otherwise a 400. The password policy still applies. Recorded in the audit log." }) }),
     status: 201,
     errors: [409],
     response: z.object({ ok: z.literal(true), upn: z.string(), username: z.string(), password: z.string().optional() }),
   },
   async (c) => {
-    const body = await readJson<{ username?: string; domain?: string; identifier?: string; given_name: string; family_name?: string; display_name?: string; email?: string | null; emails?: UserEmailInput[]; phones?: UserPhoneInput[]; schema_id?: number; schema?: string; attributes?: Record<string, string>; groups?: string[]; password?: string; status?: "active" | "disabled" } & SignInFlags>(c);
+    const body = await readJson<{ username?: string; domain?: string; identifier?: string; given_name: string; family_name?: string; display_name?: string; email?: string | null; emails?: UserEmailInput[]; phones?: UserPhoneInput[]; schema_id?: number; schema?: string; attributes?: Record<string, string>; groups?: string[]; password?: string; allow_breached_password?: boolean; status?: "active" | "disabled" } & SignInFlags>(c);
     if (!body.identifier && !body.username) return c.json(badRequest("Give `identifier` (any sign-in name) or `username` (+`domain` for a UPN)."), 400);
     const schemaId = await schemaIdFor(c.env, body);
     await assertAttributesInSchema(c.env, schemaId, body.attributes);
@@ -221,6 +221,7 @@ defineRoute(
       attributes: body.attributes ?? {},
       groupIds: await staticGroupIds(c.env, body.groups ?? []),
       password: body.password,
+      allowBreached: body.allow_breached_password === true,
       status: body.status,
       email: body.email ?? undefined,
       emails: body.emails,
@@ -325,16 +326,16 @@ defineRoute(
     permission: "users:write",
     summary: "Set or generate a password",
     description: "A supplied password must meet the policy; without one, a password is generated and returned once. Every session and token ends.",
-    body: z.object({ password: z.string().optional() }),
+    body: z.object({ password: z.string().optional(), allow_breached_password: z.boolean().optional().openapi({ description: "Accept a password that appears in known breaches, which is otherwise a 400. The password policy still applies. Recorded in the audit log." }) }),
     errors: [404],
     response: z.object({ ok: z.literal(true), password: z.string().optional() }),
   },
   async (c) => {
     const user = await userByUsername(c);
     if (!user) return noUser(c);
-    const body = await readOptionalJson<{ password?: string }>(c);
+    const body = await readOptionalJson<{ password?: string; allow_breached_password?: boolean }>(c);
     const chosen = String(body.password ?? "");
-    const { password } = await resetUserPassword(apiCtx(c), user.id, chosen);
+    const { password } = await resetUserPassword(apiCtx(c), user.id, chosen, { allowBreached: body.allow_breached_password === true });
     return c.json({ ok: true, ...(chosen ? {} : { password }) });
   }
 );

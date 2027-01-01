@@ -1,4 +1,5 @@
 import type { Env } from "../env.js";
+import { sweepUnusedAssets } from "./brands.js";
 import { getRateLimitPolicy } from "./rate-limit.js";
 import { getAuditRetentionDays, getSessionPolicy } from "./settings.js";
 
@@ -72,6 +73,7 @@ export async function purgeExpiredState(env: Env, now = Date.now()): Promise<Cle
     // Dead letters: rows that exhausted retries, plus anything queued longer
     // than two days (e.g. its stream was disabled mid-flight).
     env.DB.prepare("DELETE FROM ssf_outbox WHERE attempts >= 8 OR queued_at < ?").bind(iso(now - 2 * day)),
+    sweepUnusedAssets(env, iso(now - 60 * 60 * 1000)),
   ]);
 
   const [authCodes, accessTokens, refreshTokens, sessions, trustedDevices, auditLog] = results.map((r) => Number(r.meta.changes ?? 0));

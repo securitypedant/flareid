@@ -92,6 +92,11 @@ export const GroupSchema = z
   .passthrough()
   .openapi("Group");
 
+/** An uploaded logo or app icon; read with decodeImage and checked by validateLogo (services/branding.ts). */
+export const LogoBody = z.object({
+  data: z.string().openapi({ description: "The image, base64-encoded (a `data:image/...;base64,` prefix is accepted). PNG or JPEG, at most 256 KB, recognised by its bytes; SVG is refused." }),
+});
+
 export const MemberSchema = z
   .object({ upn: z.string(), username: z.string(), display_name: z.string(), status: z.enum(["active", "disabled"]) })
   .openapi("GroupMember");
@@ -105,6 +110,7 @@ export const ClientSchema = z
     redirect_uris: z.array(z.string()),
     post_logout_redirect_uris: z.array(z.string()),
     frontchannel_logout_uri: z.string().nullable(),
+    logo_uri: z.string().nullable().openapi({ description: "The app's icon: an image address, shown to administrators and to the people who use the app. null = its initial." }),
     trusted: z.boolean(),
     allowed_claims: z.array(z.string()).nullable().openapi({ description: "Claim groups released to this client; null = every group." }),
     access_mode: z.enum(["everyone", "restricted"]).openapi({ description: "restricted = only assigned_users/groups may see and sign in to this app." }),
@@ -142,6 +148,7 @@ export const ServiceProviderSchema = z
     want_authn_requests_signed: z.boolean(),
     signing_certs: z.array(z.string()),
     slo_url: z.string().nullable(),
+    logo_uri: z.string().nullable().openapi({ description: "The app's icon: an image address, shown to administrators and to the people who use the app. null = its initial." }),
     encryption_cert: z.string().nullable(),
     encrypt_assertions: z.boolean(),
     access_mode: z.enum(["everyone", "restricted"]).openapi({ description: "restricted = only assigned_users/groups may see and SSO into this app." }),

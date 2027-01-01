@@ -56,6 +56,13 @@ export class ServiceError extends Error {
   }
 }
 
+/** A chosen password that appears in known breaches. An administrator may set it anyway; the console offers that on this refusal only. */
+export class BreachedPasswordError extends ServiceError {
+  constructor(message: string) {
+    super(400, message);
+  }
+}
+
 export function consoleCtx(c: Context<{ Bindings: Env }>): ServiceCtx {
   const user = c.get("user");
   return { env: c.env, actor: user, privileged: Boolean(c.get("isSuperAdmin")), selfId: user.id, req: c.req.raw, waitUntil: (p) => c.executionCtx.waitUntil(p) };

@@ -4,7 +4,7 @@ Generated from the route definitions by `npm run docs:api`; do not edit by hand.
 The same document is served by every deployment at `GET /api/v1/openapi.json` (no token needed), and is in [openapi.json](openapi.json).
 See [api.md](api.md) for authentication, permissions and worked examples.
 
-API version 4.27.7.
+API version 4.28.0.
 
 ## Contents
 
@@ -170,6 +170,7 @@ Request body:
 | `domain` | string | no | Defaults to the default domain. |
 | `identifier` | string | no | The sign-in name verbatim - a user@domain UPN, a bare handle, or +E.164 phone. Wins over username+domain. |
 | `password` | string | no |  |
+| `allow_breached_password` | boolean | no | Accept a password that appears in known breaches, which is otherwise a 400. The password policy still applies. Recorded in the audit log. |
 
 Response `201`:
 
@@ -382,6 +383,7 @@ Request body:
 | Field | Type | Required | Description |
 |---|---|---|---|
 | `password` | string | no |  |
+| `allow_breached_password` | boolean | no | Accept a password that appears in known breaches, which is otherwise a 400. The password policy still applies. Recorded in the audit log. |
 
 Response `200`:
 
@@ -1620,6 +1622,8 @@ OpenID Connect relying parties.
 | `PATCH` | `/api/v1/clients/{client_id}` | `oidc:write` | Update an OIDC client |
 | `DELETE` | `/api/v1/clients/{client_id}` | `oidc:write` | Delete an OIDC client |
 | `POST` | `/api/v1/clients/{client_id}/rotate-secret` | `oidc:write` | Rotate a confidential client's secret |
+| `PUT` | `/api/v1/clients/{client_id}/icon` | `oidc:write` | Upload an OIDC client's icon |
+| `DELETE` | `/api/v1/clients/{client_id}/icon` | `oidc:write` | Remove an OIDC client's icon |
 | `GET` | `/api/v1/clients` | `oidc:read` | List OIDC clients |
 | `POST` | `/api/v1/clients` | `oidc:write` | Register an OIDC client (idempotent on a supplied client_id) |
 
@@ -1648,6 +1652,7 @@ Response `200`:
 | `redirect_uris` | string[] | yes |  |
 | `post_logout_redirect_uris` | string[] | yes |  |
 | `frontchannel_logout_uri` | string \| null | yes |  |
+| `logo_uri` | string \| null | yes | The app's icon: an image address, shown to administrators and to the people who use the app. null = its initial. |
 | `trusted` | boolean | yes |  |
 | `allowed_claims` | array \| null | yes | Claim groups released to this client; null = every group. |
 | `access_mode` | "everyone" \| "restricted" | yes | restricted = only assigned_users/groups may see and sign in to this app. |
@@ -1685,6 +1690,7 @@ Request body:
 | `frontchannel_logout_uri` | string | no | https URL; empty clears it. |
 | `backchannel_logout_uri` | string | no | https URL; empty clears it. |
 | `initiate_login_uri` | string | no | https URL; empty clears it. |
+| `logo_uri` | string | no | The app's icon: an https image address; empty clears it. To upload an image instead, see the icon operations. |
 | `id_token_signed_response_alg` | "RS256" \| "ES256" | no | How this client's id_tokens are signed. |
 | `access_mode` | "everyone" \| "restricted" | no | restricted = only assigned users/groups reach the app. |
 | `assigned_groups` | number[] | no | Group ids (static or dynamic) assigned to this app. |
@@ -1706,6 +1712,7 @@ Response `200`:
 | `redirect_uris` | string[] | yes |  |
 | `post_logout_redirect_uris` | string[] | yes |  |
 | `frontchannel_logout_uri` | string \| null | yes |  |
+| `logo_uri` | string \| null | yes | The app's icon: an image address, shown to administrators and to the people who use the app. null = its initial. |
 | `trusted` | boolean | yes |  |
 | `allowed_claims` | array \| null | yes | Claim groups released to this client; null = every group. |
 | `access_mode` | "everyone" \| "restricted" | yes | restricted = only assigned_users/groups may see and sign in to this app. |
@@ -1763,6 +1770,54 @@ Response `200`:
 
 Errors: `400`, `401`, `403`, `404` (`{ "error", "message" }`).
 
+### `PUT /api/v1/clients/{client_id}/icon`
+
+Upload an OIDC client's icon.
+
+Shown in the console, on the sign-in and consent pages and in people's Applications. Replaces the previous icon.
+
+Permission: `oidc:write`
+
+| Parameter | In | Required | Description |
+|---|---|---|---|
+| `client_id` | path | yes | The OIDC client_id. |
+
+Request body:
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `data` | string | yes | The image, base64-encoded (a `data:image/...;base64,` prefix is accepted). PNG or JPEG, at most 256 KB, recognised by its bytes; SVG is refused. |
+
+Response `200`:
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `ok` | true | yes |  |
+| `logo_uri` | string \| null | yes |  |
+
+Errors: `400`, `401`, `403`, `404` (`{ "error", "message" }`).
+
+### `DELETE /api/v1/clients/{client_id}/icon`
+
+Remove an OIDC client's icon.
+
+The app shows its initial.
+
+Permission: `oidc:write`
+
+| Parameter | In | Required | Description |
+|---|---|---|---|
+| `client_id` | path | yes | The OIDC client_id. |
+
+Response `200`:
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `ok` | true | yes |  |
+| `logo_uri` | string \| null | yes |  |
+
+Errors: `400`, `401`, `403`, `404` (`{ "error", "message" }`).
+
 ### `GET /api/v1/clients`
 
 List OIDC clients.
@@ -1800,6 +1855,7 @@ Request body:
 | `frontchannel_logout_uri` | string | no |  |
 | `backchannel_logout_uri` | string | no |  |
 | `initiate_login_uri` | string | no |  |
+| `logo_uri` | string | no | The app's icon: an https image address; empty clears it. To upload an image instead, see the icon operations. |
 | `id_token_signed_response_alg` | "RS256" \| "ES256" | no | How this client's id_tokens are signed (default RS256). |
 | `assigned_groups` | array \| null | no | Group ids (static or dynamic) assigned to this app. On update, omitted keeps the current assignment. |
 | `access_mode` | "everyone" \| "restricted" | no | restricted = only assigned users/groups reach the app; default for new apps. |
@@ -1832,6 +1888,8 @@ SAML service providers.
 |---|---|---|---|
 | `GET` | `/api/v1/saml/service-providers/{id}` | `saml:read` | Get a service provider |
 | `DELETE` | `/api/v1/saml/service-providers/{id}` | `saml:write` | Delete a service provider |
+| `PUT` | `/api/v1/saml/service-providers/{id}/icon` | `saml:write` | Upload a service provider's icon |
+| `DELETE` | `/api/v1/saml/service-providers/{id}/icon` | `saml:write` | Remove a service provider's icon |
 | `GET` | `/api/v1/saml/service-providers` | `saml:read` | List SAML service providers |
 | `POST` | `/api/v1/saml/service-providers` | `saml:write` | Register or update a service provider (keyed on entity_id) |
 | `GET` | `/api/v1/saml/settings` | `saml:read` | Read the instance SAML settings |
@@ -1869,6 +1927,7 @@ Response `200`:
 | `want_authn_requests_signed` | boolean | yes |  |
 | `signing_certs` | string[] | yes |  |
 | `slo_url` | string \| null | yes |  |
+| `logo_uri` | string \| null | yes | The app's icon: an image address, shown to administrators and to the people who use the app. null = its initial. |
 | `encryption_cert` | string \| null | yes |  |
 | `encrypt_assertions` | boolean | yes |  |
 | `access_mode` | "everyone" \| "restricted" | yes | restricted = only assigned_users/groups may see and SSO into this app. |
@@ -1899,6 +1958,54 @@ Response `200`:
 | Field | Type | Required | Description |
 |---|---|---|---|
 | `ok` | true | yes |  |
+
+Errors: `400`, `401`, `403`, `404` (`{ "error", "message" }`).
+
+### `PUT /api/v1/saml/service-providers/{id}/icon`
+
+Upload a service provider's icon.
+
+Shown in the console and in people's Applications. Replaces the previous icon.
+
+Permission: `saml:write`
+
+| Parameter | In | Required | Description |
+|---|---|---|---|
+| `id` | path | yes | Numeric id. |
+
+Request body:
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `data` | string | yes | The image, base64-encoded (a `data:image/...;base64,` prefix is accepted). PNG or JPEG, at most 256 KB, recognised by its bytes; SVG is refused. |
+
+Response `200`:
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `ok` | true | yes |  |
+| `logo_uri` | string \| null | yes |  |
+
+Errors: `400`, `401`, `403`, `404` (`{ "error", "message" }`).
+
+### `DELETE /api/v1/saml/service-providers/{id}/icon`
+
+Remove a service provider's icon.
+
+The app shows its initial.
+
+Permission: `saml:write`
+
+| Parameter | In | Required | Description |
+|---|---|---|---|
+| `id` | path | yes | Numeric id. |
+
+Response `200`:
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `ok` | true | yes |  |
+| `logo_uri` | string \| null | yes |  |
 
 Errors: `400`, `401`, `403`, `404` (`{ "error", "message" }`).
 
@@ -1940,6 +2047,7 @@ Request body:
 | `want_authn_requests_signed` | boolean | no |  |
 | `signing_certs` | string[] | no |  |
 | `slo_url` | string \| null | no |  |
+| `logo_uri` | string | no | The app's icon: an https image address; empty clears it. To upload an image instead, see the icon operations. |
 | `encryption_cert` | string \| null | no |  |
 | `encrypt_assertions` | boolean | no |  |
 | `encryption_policy` | object \| null { content, transport, digest, mgf } | no |  |
@@ -2356,9 +2464,13 @@ Errors: `400`, `401`, `403` (`{ "error", "message" }`).
 
 List inbound attribute mappings.
 
-The expressions that rewrite fields on users an upstream provisioner creates or updates over the SCIM server API. Fields with no mapping keep the standard SCIM attribute mapping.
+The expressions that rewrite fields on users an upstream provisioner creates or updates over the SCIM server API. Fields with no mapping keep the standard SCIM attribute mapping. Without `source_id`, the rows that apply to every source; with it, that inbound source's own rows, which are added to those and win where both set the same field.
 
 Permission: `scim:read`
+
+| Parameter | In | Required | Description |
+|---|---|---|---|
+| `source_id` | query | no | string |
 
 Response `200`:
 
@@ -2366,13 +2478,13 @@ Response `200`:
 |---|---|---|---|
 | `mappings` | object[] | yes |  |
 
-Errors: `400`, `401`, `403` (`{ "error", "message" }`).
+Errors: `400`, `401`, `403`, `404` (`{ "error", "message" }`).
 
 ### `PUT /api/v1/scim/mappings`
 
 Replace the inbound attribute mappings.
 
-The whole set at once, in evaluation order. Each `target` is a user field: a column name (display_name, department, ...), `upn`, `active`, `manager`, `emails`, or `custom.<key>`. An expression yielding nothing clears its field on PUT and leaves it alone on PATCH.
+The whole set at once, in evaluation order. Each `target` is a user field: a column name (display_name, department, ...), `upn`, `active`, `manager`, `emails`, or `custom.<key>`. An expression yielding nothing clears its field on PUT and leaves it alone on PATCH. Without `source_id` the rows apply to every source; with it they are that source's own, added to the rows for every source and winning where both set the same field.
 
 Permission: `scim:write`
 
@@ -2380,6 +2492,7 @@ Request body:
 
 | Field | Type | Required | Description |
 |---|---|---|---|
+| `source_id` | integer | no |  |
 | `mappings` | object[] | yes |  |
 
 Response `200`:
@@ -2390,15 +2503,19 @@ Response `200`:
 |---|---|---|---|
 | `ok` | true | yes |  |
 
-Errors: `400`, `401`, `403` (`{ "error", "message" }`).
+Errors: `400`, `401`, `403`, `404` (`{ "error", "message" }`).
 
 ### `GET /api/v1/scim/correlation`
 
 List the inbound correlation keys.
 
-Ordered match keys tried when an inbound create's userName is new - the first key matching one existing user adopts the account instead of conflicting. Valid keys: upn, employee_number, emails, source_id.
+Ordered match keys tried when an inbound create's userName is new - the first key matching one existing user adopts the account instead of conflicting. Without `source_id`, the keys for any source; with it, that source's own keys (empty when it has none and uses those for any source). Valid keys: upn, employee_number, emails, source_id.
 
 Permission: `scim:read`
+
+| Parameter | In | Required | Description |
+|---|---|---|---|
+| `source_id` | query | no | string |
 
 Response `200`:
 
@@ -2406,13 +2523,13 @@ Response `200`:
 |---|---|---|---|
 | `keys` | string[] | yes |  |
 
-Errors: `400`, `401`, `403` (`{ "error", "message" }`).
+Errors: `400`, `401`, `403`, `404` (`{ "error", "message" }`).
 
 ### `PUT /api/v1/scim/correlation`
 
 Replace the inbound correlation keys.
 
-The ordered list, empty to refuse every duplicate. Valid keys: upn, employee_number, emails, source_id.
+The ordered list, empty to refuse every duplicate. With `source_id` the keys are that inbound source's own and are used instead of those for any source; an empty list puts the source back on the keys for any source. Valid keys: upn, employee_number, emails, source_id.
 
 Permission: `scim:write`
 
@@ -2420,6 +2537,7 @@ Request body:
 
 | Field | Type | Required | Description |
 |---|---|---|---|
+| `source_id` | integer | no |  |
 | `keys` | string[] | yes |  |
 
 Response `200`:
@@ -2430,7 +2548,7 @@ Response `200`:
 |---|---|---|---|
 | `ok` | true | yes |  |
 
-Errors: `400`, `401`, `403` (`{ "error", "message" }`).
+Errors: `400`, `401`, `403`, `404` (`{ "error", "message" }`).
 
 ### `GET /api/v1/scim/mastering`
 

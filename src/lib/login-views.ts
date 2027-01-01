@@ -1,3 +1,4 @@
+import { allowAppIcons } from "./app-icons.js";
 import { PASSKEY_LOGIN_SCRIPT } from "./passkey-scripts.js";
 import type { Context } from "hono";
 import type { Env } from "../env.js";
@@ -404,9 +405,7 @@ export function loginForm(flowId: string, appearance: LoginAppearance, error?: T
  */
 export function sendLoginForm(c: Context<{ Bindings: Env }>, flowId: string, appearance: LoginAppearance, error?: Text, notice?: string) {
   allowTurnstileCsp(c, appearance.turnstileSiteKey);
-  // An external client logo (RFC 7591 logo_uri) needs its exact URL admitted
-  // to img-src for this response - security-headers reads the marker.
-  if (appearance.client?.logoUri) c.header("X-FlareID-Img-Src", appearance.client.logoUri);
+  allowAppIcons(c, [appearance.client?.logoUri]);
   return c.html(loginForm(flowId, appearance, error, notice));
 }
 

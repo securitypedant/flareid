@@ -19,6 +19,8 @@ export interface ScimSourceRow {
   key_id: number | null;
   created_at: string;
   created_by: string | null;
+  /** JSON list of this source's own correlation keys; null = it uses the keys for any source. */
+  correlation_keys?: string | null;
 }
 
 export interface ScimSourceSummary extends ScimSourceRow {
@@ -100,6 +102,7 @@ export async function deleteScimSource(env: Env, id: number): Promise<ScimSource
   if (source.key_id) await revokeApiKey(env, source.key_id);
   const { results: owned } = await env.DB.prepare("SELECT id FROM users WHERE source_feed_id = ?").bind(id).all<{ id: number }>();
   await env.DB.batch([
+    env.DB.prepare("DELETE FROM mappings WHERE channel = 'scim-in' AND owner = ?").bind(String(id)),
     env.DB.prepare("UPDATE users SET source_feed_id = NULL, source_fields = '[]', source_detached = 0, source_active = NULL, status_override = 0 WHERE source_feed_id = ?").bind(id),
     env.DB.prepare("UPDATE group_members SET by_source = 0 WHERE group_id IN (SELECT id FROM groups WHERE source_feed_id = ?)").bind(id),
     env.DB.prepare("UPDATE groups SET source_feed_id = NULL, source_detached = 0 WHERE source_feed_id = ?").bind(id),

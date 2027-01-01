@@ -10,7 +10,7 @@
 | **Default password** | The password used when the setting above is *default*. **Apply default password to all accounts** resets every account to it, so use it with care. |
 | **Password complexity policy** | Minimum length, and whether uppercase, lowercase, numbers and symbols are required. |
 | **Maximum password age** | Days before a password must be changed at the next sign-in that uses it. 0, the default, means passwords never expire. Accounts marked **Password never expires** are exempt. |
-| **Breached passwords** | Refuses passwords found in known data breaches (Have I Been Pwned), without sending the password anywhere. On by default. |
+| **Breached passwords** | Refuses passwords found in known data breaches (Have I Been Pwned), without sending the password anywhere. On by default. An administrator setting someone's password sees the warning and can use the password anyway. |
 
 ## Bot protection (Turnstile)
 

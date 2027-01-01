@@ -15,7 +15,9 @@ import { auditActor } from "../lib/api-auth.js";
 import { logAudit } from "../lib/audit.js";
 import { removeDomain, revokeKey, rollKey, updateKey } from "../services/platform.js";
 import { AnyObject, badRequest, defineRoute, forbidden, notFound, param, readJson, type ApiContext } from "./openapi.js";
-import { ClientSchema, IdParam, ServiceProviderSchema } from "./schemas.js";
+import { decodeImage } from "../services/branding.js";
+import { setAppIcon } from "../services/app-icons.js";
+import { ClientSchema, IdParam, LogoBody, ServiceProviderSchema } from "./schemas.js";
 
 /**
  * OIDC clients and SAML service providers one at a time, API keys, domain
@@ -37,6 +39,7 @@ function clientJson(cl: OAuthClientRow) {
     frontchannel_logout_uri: cl.frontchannel_logout_uri || null,
     backchannel_logout_uri: cl.backchannel_logout_uri || null,
     initiate_login_uri: cl.initiate_login_uri || null,
+    logo_uri: cl.logo_uri || null,
     has_jwks: Boolean(cl.jwks || cl.jwks_uri),
     trusted: cl.trusted === 1,
     allowed_claims: cl.allowed_claims === null ? null : parseAllowedClaims(cl),
@@ -82,6 +85,7 @@ defineRoute(
       frontchannel_logout_uri: z.string().optional().openapi({ description: "https URL; empty clears it." }),
       backchannel_logout_uri: z.string().optional().openapi({ description: "https URL; empty clears it." }),
       initiate_login_uri: z.string().optional().openapi({ description: "https URL; empty clears it." }),
+      logo_uri: z.string().optional().openapi({ description: "The app's icon: an https image address; empty clears it. To upload an image instead, see the icon operations." }),
       id_token_signed_response_alg: z.enum(ID_TOKEN_ALGS).optional().openapi({ description: "How this client's id_tokens are signed." }),
       access_mode: z.enum(["everyone", "restricted"]).optional().openapi({ description: "restricted = only assigned users/groups reach the app." }),
       assigned_groups: z.array(z.number()).optional().openapi({ description: "Group ids (static or dynamic) assigned to this app." }),
@@ -96,7 +100,7 @@ defineRoute(
   async (c) => {
     const client = await clientFor(c);
     if (!client) return noClient(c);
-    const body = await readJson<{ name?: string; redirect_uris?: string[]; trusted?: boolean; allowed_claims?: string[] | null; post_logout_redirect_uris?: string[]; frontchannel_logout_uri?: string; backchannel_logout_uri?: string; initiate_login_uri?: string; id_token_signed_response_alg?: string; access_mode?: "everyone" | "restricted"; assigned_groups?: number[]; assigned_users?: number[]; require_mfa?: boolean; requestable?: boolean; policy_id?: number | null }>(c);
+    const body = await readJson<{ name?: string; redirect_uris?: string[]; trusted?: boolean; allowed_claims?: string[] | null; post_logout_redirect_uris?: string[]; frontchannel_logout_uri?: string; backchannel_logout_uri?: string; initiate_login_uri?: string; logo_uri?: string; id_token_signed_response_alg?: string; access_mode?: "everyone" | "restricted"; assigned_groups?: number[]; assigned_users?: number[]; require_mfa?: boolean; requestable?: boolean; policy_id?: number | null }>(c);
     const current = clientJson(client);
     const name = String(body.name ?? current.name).trim();
     if (!name) return c.json(badRequest("name cannot be empty."), 400);
@@ -113,6 +117,8 @@ defineRoute(
     if (body.backchannel_logout_uri && !bcl) return c.json(badRequest("backchannel_logout_uri must be an https URL."), 400);
     const init = body.initiate_login_uri === undefined ? undefined : validFrontchannelUri(String(body.initiate_login_uri).trim());
     if (body.initiate_login_uri && !init) return c.json(badRequest("initiate_login_uri must be an https URL."), 400);
+    const logo = body.logo_uri === undefined ? undefined : validFrontchannelUri(String(body.logo_uri).trim());
+    if (body.logo_uri && !logo) return c.json(badRequest("logo_uri must be an https URL."), 400);
     if (body.id_token_signed_response_alg !== undefined && !isIdTokenAlg(body.id_token_signed_response_alg)) {
       return c.json(badRequest(`id_token_signed_response_alg must be one of ${ID_TOKEN_ALGS.join(", ")}.`), 400);
     }
@@ -126,6 +132,7 @@ defineRoute(
       frontchannelLogoutUri: fcl,
       ...(bcl !== undefined ? { backchannelLogoutUri: bcl } : {}),
       ...(init !== undefined ? { initiateLoginUri: init } : {}),
+      ...(logo !== undefined ? { logoUri: logo } : {}),
       idTokenAlg: body.id_token_signed_response_alg as "RS256" | "ES256" | undefined,
       ...(body.access_mode !== undefined ? { accessMode: body.access_mode } : {}),
       ...(body.assigned_groups !== undefined ? { assignedGroups: JSON.stringify(body.assigned_groups.filter((n) => Number.isInteger(n))) } : {}),
@@ -166,6 +173,26 @@ defineRoute(
   }
 );
 
+const IconResponse = z.object({ ok: z.literal(true), logo_uri: z.string().nullable() });
+
+defineRoute(
+  { method: "put", path: "/api/v1/clients/{client_id}/icon", tag: "OIDC clients", permission: "oidc:write", summary: "Upload an OIDC client's icon", description: "Shown in the console, on the sign-in and consent pages and in people's Applications. Replaces the previous icon.", body: LogoBody, errors: [404], response: IconResponse },
+  async (c) => {
+    const client = await clientFor(c);
+    if (!client) return noClient(c);
+    return c.json({ ok: true, logo_uri: await setAppIcon(apiCtx(c), "oidc", client, decodeImage((await readJson<{ data?: unknown }>(c)).data)) });
+  }
+);
+
+defineRoute(
+  { method: "delete", path: "/api/v1/clients/{client_id}/icon", tag: "OIDC clients", permission: "oidc:write", summary: "Remove an OIDC client's icon", description: "The app shows its initial.", errors: [404], response: IconResponse },
+  async (c) => {
+    const client = await clientFor(c);
+    if (!client) return noClient(c);
+    return c.json({ ok: true, logo_uri: await setAppIcon(apiCtx(c), "oidc", client, null) });
+  }
+);
+
 // ---------------------------------------------------------------------------
 // SAML service providers
 // ---------------------------------------------------------------------------
@@ -199,6 +226,7 @@ defineRoute(
       want_authn_requests_signed: sp.want_authn_requests_signed === 1,
       signing_certs: JSON.parse(sp.signing_certs) as string[],
       slo_url: sp.slo_url,
+      logo_uri: sp.logo_uri || null,
       encryption_cert: sp.encryption_cert,
       encrypt_assertions: sp.encrypt_assertions === 1,
       encryption_policy: sp.encryption_policy ? (JSON.parse(sp.encryption_policy) as Record<string, unknown>) : null,
@@ -213,6 +241,27 @@ defineRoute(
       created_at: sp.created_at,
       updated_at: sp.updated_at,
     });
+  }
+);
+
+const spFor = (c: ApiContext) => c.env.DB.prepare("SELECT * FROM saml_service_providers WHERE id = ?").bind(Number(param(c, "id"))).first<SamlServiceProviderRow>();
+const noSp = (c: ApiContext) => notFound(c, `No service provider with id ${param(c, "id")}.`);
+
+defineRoute(
+  { method: "put", path: "/api/v1/saml/service-providers/{id}/icon", tag: "SAML", permission: "saml:write", summary: "Upload a service provider's icon", description: "Shown in the console and in people's Applications. Replaces the previous icon.", params: IdParam, body: LogoBody, errors: [404], response: IconResponse },
+  async (c) => {
+    const sp = await spFor(c);
+    if (!sp) return noSp(c);
+    return c.json({ ok: true, logo_uri: await setAppIcon(apiCtx(c), "saml", sp, decodeImage((await readJson<{ data?: unknown }>(c)).data)) });
+  }
+);
+
+defineRoute(
+  { method: "delete", path: "/api/v1/saml/service-providers/{id}/icon", tag: "SAML", permission: "saml:write", summary: "Remove a service provider's icon", description: "The app shows its initial.", params: IdParam, errors: [404], response: IconResponse },
+  async (c) => {
+    const sp = await spFor(c);
+    if (!sp) return noSp(c);
+    return c.json({ ok: true, logo_uri: await setAppIcon(apiCtx(c), "saml", sp, null) });
   }
 );
 

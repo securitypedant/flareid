@@ -22,6 +22,7 @@ export const RequestSchema = z
     target_type: z.enum(["group", "oidc_app", "saml_app", "cfapp"]),
     target_id: z.number(),
     target_name: z.string(),
+    target_logo: z.string().nullable().optional().openapi({ description: "The app's icon address, when it has one." }),
     reason: z.string(),
     status: z.enum(["pending", "approved", "denied", "cancelled"]),
     decided_by: z.number().nullable(),

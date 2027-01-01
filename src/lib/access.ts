@@ -55,6 +55,8 @@ export type AccessRequestView = AccessRequestRow & {
   upn: string;
   display_name: string;
   target_name: string;
+  /** The app's icon address; null for a group or an app without one. */
+  target_logo: string | null;
   cf_granting_group_id: number | null;
   cf_granting_group_name: string | null;
 };
@@ -66,7 +68,7 @@ const TARGET_NAME_JOINS = `LEFT JOIN groups g ON r.target_type = 'group' AND g.i
   LEFT JOIN cf_access_apps ca ON r.target_type = 'cfapp' AND ca.id = r.target_id
   LEFT JOIN groups gg ON r.target_type = 'cfapp' AND gg.id = ca.granting_group_id`;
 const TARGET_NAME = "COALESCE(g.name, oc.name, sp.name, ca.name) AS target_name";
-const TARGET_EXTRA = ", ca.granting_group_id AS cf_granting_group_id, gg.name AS cf_granting_group_name";
+const TARGET_EXTRA = ", COALESCE(oc.logo_uri, sp.logo_uri) AS target_logo, ca.granting_group_id AS cf_granting_group_id, gg.name AS cf_granting_group_name";
 
 /**
  * Requestable static groups `userId` could still ask for: not already a
@@ -107,13 +109,19 @@ export interface AccessHistoryEvent {
   target_type: "group" | "oidc_app" | "saml_app";
   target_id: number;
   target_name: string;
+  target_logo: string | null;
   action: "added" | "removed";
   at: string;
 }
 
 export async function myAccessHistory(env: Env, userId: number, limit = 50): Promise<AccessHistoryEvent[]> {
   return (
-    await env.DB.prepare("SELECT id, target_type, target_id, target_name, action, at FROM access_history WHERE user_id = ? ORDER BY at DESC, id DESC LIMIT ?")
+    await env.DB.prepare(
+      `SELECT h.id, h.target_type, h.target_id, h.target_name, COALESCE(oc.logo_uri, sp.logo_uri) AS target_logo, h.action, h.at FROM access_history h
+        LEFT JOIN oauth_clients oc ON h.target_type = 'oidc_app' AND oc.id = h.target_id
+        LEFT JOIN saml_service_providers sp ON h.target_type = 'saml_app' AND sp.id = h.target_id
+        WHERE h.user_id = ? ORDER BY h.at DESC, h.id DESC LIMIT ?`
+    )
       .bind(userId, limit)
       .all<AccessHistoryEvent>()
   ).results;

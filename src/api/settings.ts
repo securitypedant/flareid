@@ -63,10 +63,10 @@ import {
   sendTestEmail,
   switchEmail,
 } from "../services/settings.js";
-import { base64ToBytes, defaultBrand, defaultCustomCss, getBrandRow, listBrandRows, LOGO_MAX_BYTES, logoPath, mergeBrand, type BrandRow } from "../lib/brands.js";
-import { cleanCustomCss, createBrand, deleteBrand, removeLogo, saveDefaultCustomCss, updateBrand, uploadLogo, type BrandInput } from "../services/branding.js";
+import { defaultBrand, defaultCustomCss, getBrandRow, listBrandRows, logoPath, mergeBrand, type BrandRow } from "../lib/brands.js";
+import { cleanCustomCss, createBrand, decodeImage, deleteBrand, removeLogo, saveDefaultCustomCss, updateBrand, uploadLogo, type BrandInput } from "../services/branding.js";
 import { badRequest, defineRoute, notFound, param, readJson, readOptionalJson, type ApiContext } from "./openapi.js";
-import { IdParam, PasswordPolicySchema } from "./schemas.js";
+import { IdParam, LogoBody, PasswordPolicySchema } from "./schemas.js";
 
 /**
  * Email, branding, security settings, authentication policies, factors,
@@ -375,28 +375,10 @@ defineRoute(
   }
 );
 
-const LogoBody = z.object({
-  data: z.string().openapi({ description: "The image, base64-encoded (a `data:image/...;base64,` prefix is accepted). PNG or JPEG, at most 256 KB, recognised by its bytes; SVG is refused." }),
-});
-
-/** The image bytes from a LogoBody; a refusal for anything that is not base64. */
-async function logoBytes(c: ApiContext): Promise<Uint8Array> {
-  const body = await readJson<{ data?: unknown }>(c);
-  const raw = typeof body.data === "string" ? body.data.replace(/^data:[^,]*;base64,/, "").replace(/\s+/g, "") : "";
-  if (!raw) throw new ServiceError(400, "data must be the base64-encoded image.");
-  // Bounded before decoding: base64 is 4/3 of the bytes.
-  if (raw.length > Math.ceil((LOGO_MAX_BYTES * 4) / 3) + 4) throw new ServiceError(400, `A logo can be at most ${LOGO_MAX_BYTES / 1024} KB.`);
-  try {
-    return base64ToBytes(raw);
-  } catch {
-    throw new ServiceError(400, "data is not valid base64.");
-  }
-}
-
 defineRoute(
   { method: "put", path: "/api/v1/branding/logo", tag: "Branding", permission: "branding:write", summary: "Upload the default brand's logo", description: "Shown on the sign-in pages, the top bar and emails. Replaces (and deletes) the previous upload.", body: LogoBody, response: BrandingSchema },
   async (c) => {
-    await uploadLogo(apiCtx(c), null, await logoBytes(c));
+    await uploadLogo(apiCtx(c), null, decodeImage((await readJson<{ data?: unknown }>(c)).data));
     return c.json(await brandingJson(c.env));
   }
 );
@@ -523,7 +505,7 @@ defineRoute(
   { method: "put", path: "/api/v1/branding/brands/{id}/logo", tag: "Branding", permission: "branding:write", summary: "Upload a brand's logo", params: IdParam, body: LogoBody, errors: [404], response: BrandSchema },
   async (c) => {
     const id = brandId(c);
-    await uploadLogo(apiCtx(c), id, await logoBytes(c));
+    await uploadLogo(apiCtx(c), id, decodeImage((await readJson<{ data?: unknown }>(c)).data));
     return c.json(await brandJson(c.env, (await getBrandRow(c.env, id))!));
   }
 );

@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "FlareID provisioning API",
-    "version": "4.27.7",
+    "version": "4.28.0",
     "description": "Everything the admin console does, without a browser. JSON in, JSON out; every mutation is audited against the token that made it. Each operation's `x-permission` names the permission it needs (see Permissions in docs/api.md): `<area>:read` or `<area>:write`, where write implies read, and `*` (an `admin` key) grants everything. The original scopes (`directory:read`, `directory:write`, `clients:write`, `settings:write`, `admin`) are shorthand for sets of permissions and keep working.",
     "license": {
       "name": "Apache-2.0",
@@ -686,6 +686,13 @@
           "target_name": {
             "type": "string"
           },
+          "target_logo": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The app's icon address, when it has one."
+          },
           "reason": {
             "type": "string"
           },
@@ -879,6 +886,13 @@
               "null"
             ]
           },
+          "logo_uri": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The app's icon: an image address, shown to administrators and to the people who use the app. null = its initial."
+          },
           "trusted": {
             "type": "boolean"
           },
@@ -949,6 +963,7 @@
           "redirect_uris",
           "post_logout_redirect_uris",
           "frontchannel_logout_uri",
+          "logo_uri",
           "trusted",
           "allowed_claims",
           "access_mode",
@@ -1024,6 +1039,13 @@
               "null"
             ]
           },
+          "logo_uri": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The app's icon: an image address, shown to administrators and to the people who use the app. null = its initial."
+          },
           "encryption_cert": {
             "type": [
               "string",
@@ -1091,6 +1113,7 @@
           "want_authn_requests_signed",
           "signing_certs",
           "slo_url",
+          "logo_uri",
           "encryption_cert",
           "encrypt_assertions",
           "access_mode",
@@ -3151,6 +3174,10 @@
                   },
                   "password": {
                     "type": "string"
+                  },
+                  "allow_breached_password": {
+                    "type": "boolean",
+                    "description": "Accept a password that appears in known breaches, which is otherwise a 400. The password policy still applies. Recorded in the audit log."
                   }
                 },
                 "required": [
@@ -3737,6 +3764,10 @@
                 "properties": {
                   "password": {
                     "type": "string"
+                  },
+                  "allow_breached_password": {
+                    "type": "boolean",
+                    "description": "Accept a password that appears in known breaches, which is otherwise a 400. The password policy still applies. Recorded in the audit log."
                   }
                 }
               }
@@ -8675,6 +8706,10 @@
                     "type": "string",
                     "description": "https URL; empty clears it."
                   },
+                  "logo_uri": {
+                    "type": "string",
+                    "description": "The app's icon: an https image address; empty clears it. To upload an image instead, see the icon operations."
+                  },
                   "id_token_signed_response_alg": {
                     "type": "string",
                     "enum": [
@@ -8954,6 +8989,217 @@
         }
       }
     },
+    "/api/v1/clients/{client_id}/icon": {
+      "put": {
+        "tags": [
+          "OIDC clients"
+        ],
+        "summary": "Upload an OIDC client's icon",
+        "description": "Shown in the console, on the sign-in and consent pages and in people's Applications. Replaces the previous icon.",
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-permission": "oidc:write",
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "description": "The OIDC client_id."
+            },
+            "required": true,
+            "description": "The OIDC client_id.",
+            "name": "client_id",
+            "in": "path"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "data": {
+                    "type": "string",
+                    "description": "The image, base64-encoded (a `data:image/...;base64,` prefix is accepted). PNG or JPEG, at most 256 KB, recognised by its bytes; SVG is refused."
+                  }
+                },
+                "required": [
+                  "data"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Success.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "ok": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    },
+                    "logo_uri": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "ok",
+                    "logo_uri"
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request (`invalid_request`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing, unknown, revoked or expired token.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The token lacks the permission, or the action needs `*` (admin) because it touches an administrator.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such object.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "OIDC clients"
+        ],
+        "summary": "Remove an OIDC client's icon",
+        "description": "The app shows its initial.",
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-permission": "oidc:write",
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "description": "The OIDC client_id."
+            },
+            "required": true,
+            "description": "The OIDC client_id.",
+            "name": "client_id",
+            "in": "path"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "ok": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    },
+                    "logo_uri": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "ok",
+                    "logo_uri"
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request (`invalid_request`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing, unknown, revoked or expired token.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The token lacks the permission, or the action needs `*` (admin) because it touches an administrator.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such object.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/saml/service-providers/{id}": {
       "get": {
         "tags": [
@@ -9064,6 +9310,219 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/Ok"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request (`invalid_request`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing, unknown, revoked or expired token.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The token lacks the permission, or the action needs `*` (admin) because it touches an administrator.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such object.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/saml/service-providers/{id}/icon": {
+      "put": {
+        "tags": [
+          "SAML"
+        ],
+        "summary": "Upload a service provider's icon",
+        "description": "Shown in the console and in people's Applications. Replaces the previous icon.",
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-permission": "saml:write",
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "description": "Numeric id.",
+              "example": "12"
+            },
+            "required": true,
+            "description": "Numeric id.",
+            "name": "id",
+            "in": "path"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "data": {
+                    "type": "string",
+                    "description": "The image, base64-encoded (a `data:image/...;base64,` prefix is accepted). PNG or JPEG, at most 256 KB, recognised by its bytes; SVG is refused."
+                  }
+                },
+                "required": [
+                  "data"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Success.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "ok": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    },
+                    "logo_uri": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "ok",
+                    "logo_uri"
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request (`invalid_request`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing, unknown, revoked or expired token.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The token lacks the permission, or the action needs `*` (admin) because it touches an administrator.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such object.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "SAML"
+        ],
+        "summary": "Remove a service provider's icon",
+        "description": "The app shows its initial.",
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-permission": "saml:write",
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "description": "Numeric id.",
+              "example": "12"
+            },
+            "required": true,
+            "description": "Numeric id.",
+            "name": "id",
+            "in": "path"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "ok": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    },
+                    "logo_uri": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "ok",
+                    "logo_uri"
+                  ]
                 }
               }
             }
@@ -23092,6 +23551,12 @@
                               "type": "string"
                             }
                           },
+                          "logo_uri": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
                           "id_token_signed_response_alg": {
                             "type": "string",
                             "enum": [
@@ -23114,6 +23579,7 @@
                           "client_id",
                           "name",
                           "redirect_uris",
+                          "logo_uri",
                           "id_token_signed_response_alg",
                           "assigned_groups",
                           "created_at"
@@ -23227,6 +23693,10 @@
                   },
                   "initiate_login_uri": {
                     "type": "string"
+                  },
+                  "logo_uri": {
+                    "type": "string",
+                    "description": "The app's icon: an https image address; empty clears it. To upload an image instead, see the icon operations."
                   },
                   "id_token_signed_response_alg": {
                     "type": "string",
@@ -23561,13 +24031,23 @@
           "SCIM"
         ],
         "summary": "List inbound attribute mappings",
-        "description": "The expressions that rewrite fields on users an upstream provisioner creates or updates over the SCIM server API. Fields with no mapping keep the standard SCIM attribute mapping.",
+        "description": "The expressions that rewrite fields on users an upstream provisioner creates or updates over the SCIM server API. Fields with no mapping keep the standard SCIM attribute mapping. Without `source_id`, the rows that apply to every source; with it, that inbound source's own rows, which are added to those and win where both set the same field.",
         "security": [
           {
             "bearer": []
           }
         ],
         "x-permission": "scim:read",
+        "parameters": [
+          {
+            "schema": {
+              "type": "string"
+            },
+            "required": false,
+            "name": "source_id",
+            "in": "query"
+          }
+        ],
         "responses": {
           "200": {
             "description": "Success.",
@@ -23635,6 +24115,16 @@
                 }
               }
             }
+          },
+          "404": {
+            "description": "No such object.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
           }
         }
       },
@@ -23643,7 +24133,7 @@
           "SCIM"
         ],
         "summary": "Replace the inbound attribute mappings",
-        "description": "The whole set at once, in evaluation order. Each `target` is a user field: a column name (display_name, department, ...), `upn`, `active`, `manager`, `emails`, or `custom.<key>`. An expression yielding nothing clears its field on PUT and leaves it alone on PATCH.",
+        "description": "The whole set at once, in evaluation order. Each `target` is a user field: a column name (display_name, department, ...), `upn`, `active`, `manager`, `emails`, or `custom.<key>`. An expression yielding nothing clears its field on PUT and leaves it alone on PATCH. Without `source_id` the rows apply to every source; with it they are that source's own, added to the rows for every source and winning where both set the same field.",
         "security": [
           {
             "bearer": []
@@ -23657,6 +24147,9 @@
               "schema": {
                 "type": "object",
                 "properties": {
+                  "source_id": {
+                    "type": "integer"
+                  },
                   "mappings": {
                     "type": "array",
                     "items": {
@@ -23720,6 +24213,16 @@
           },
           "403": {
             "description": "The token lacks the permission, or the action needs `*` (admin) because it touches an administrator.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such object.",
             "content": {
               "application/json": {
                 "schema": {
@@ -24109,13 +24612,23 @@
           "SCIM"
         ],
         "summary": "List the inbound correlation keys",
-        "description": "Ordered match keys tried when an inbound create's userName is new - the first key matching one existing user adopts the account instead of conflicting. Valid keys: upn, employee_number, emails, source_id.",
+        "description": "Ordered match keys tried when an inbound create's userName is new - the first key matching one existing user adopts the account instead of conflicting. Without `source_id`, the keys for any source; with it, that source's own keys (empty when it has none and uses those for any source). Valid keys: upn, employee_number, emails, source_id.",
         "security": [
           {
             "bearer": []
           }
         ],
         "x-permission": "scim:read",
+        "parameters": [
+          {
+            "schema": {
+              "type": "string"
+            },
+            "required": false,
+            "name": "source_id",
+            "in": "query"
+          }
+        ],
         "responses": {
           "200": {
             "description": "Success.",
@@ -24167,6 +24680,16 @@
                 }
               }
             }
+          },
+          "404": {
+            "description": "No such object.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
           }
         }
       },
@@ -24175,7 +24698,7 @@
           "SCIM"
         ],
         "summary": "Replace the inbound correlation keys",
-        "description": "The ordered list, empty to refuse every duplicate. Valid keys: upn, employee_number, emails, source_id.",
+        "description": "The ordered list, empty to refuse every duplicate. With `source_id` the keys are that inbound source's own and are used instead of those for any source; an empty list puts the source back on the keys for any source. Valid keys: upn, employee_number, emails, source_id.",
         "security": [
           {
             "bearer": []
@@ -24189,6 +24712,9 @@
               "schema": {
                 "type": "object",
                 "properties": {
+                  "source_id": {
+                    "type": "integer"
+                  },
                   "keys": {
                     "type": "array",
                     "items": {
@@ -24236,6 +24762,16 @@
           },
           "403": {
             "description": "The token lacks the permission, or the action needs `*` (admin) because it touches an administrator.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such object.",
             "content": {
               "application/json": {
                 "schema": {
@@ -24546,6 +25082,10 @@
                       "string",
                       "null"
                     ]
+                  },
+                  "logo_uri": {
+                    "type": "string",
+                    "description": "The app's icon: an https image address; empty clears it. To upload an image instead, see the icon operations."
                   },
                   "encryption_cert": {
                     "type": [

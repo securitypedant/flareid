@@ -603,6 +603,18 @@ const STYLES = `
 
   /* Profile photos */
   .avatar { border-radius: 50%; object-fit: cover; background: var(--fi-line-soft); border: 1px solid var(--fi-line); }
+  /* An application's icon, or its initial when it has none or the image fails (lib/app-icons.ts). */
+  .app-icon { display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; box-sizing: border-box; overflow: hidden; background: var(--fi-surface); border: 1px solid var(--fi-line); color: var(--fi-accent); vertical-align: middle; }
+  .app-icon img { width: 72%; height: 72%; object-fit: contain; }
+  .app-icon img + b { display: none; }
+  .app-icon img[style*="none"] + b { display: inline; }
+  .app-icon b { font-weight: 650; line-height: 1; }
+  .app-icon-sm { width: 24px; height: 24px; border-radius: 6px; font-size: 0.75rem; }
+  .app-icon-md { width: 32px; height: 32px; border-radius: 8px; font-size: 0.9rem; }
+  .app-icon-lg { width: 40px; height: 40px; border-radius: 10px; font-size: 1rem; }
+  .app-label { display: inline-flex; align-items: center; gap: 8px; vertical-align: middle; }
+  .app-icon-field { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 12px; }
+  .app-icon-field button { margin: 0; }
   .avatar-lg { width: 96px; height: 96px; }
   .avatar-sm { width: 28px; height: 28px; vertical-align: middle; margin-right: 8px; }
   .avatar-xs { width: 22px; height: 22px; vertical-align: middle; }
@@ -1017,7 +1029,68 @@ const UI_SCRIPT = `
 //   data-toggle-next="cls"          click toggles cls on the next sibling
 //   data-show="id" / data-hide="id" click shows / hides #id
 //   data-hide-on-error              an <img> that fails to load is hidden
+//   data-unsaved                    on a form: it was rendered with values that
+//                                   are not stored yet, so Save starts active
+//   data-save-always                on a "Save..." button: never greyed out
 (function () {
+  // What a form would submit, as text to compare. initial: what it was
+  // rendered with, read from the markup's defaults, because a browser may put
+  // typed values back into a reloaded page before any script runs.
+  function formState(form, initial) {
+    var out = [];
+    Array.prototype.forEach.call(form.elements, function (el) {
+      if (el.matches(":disabled,button,fieldset,output,object,input[type=submit],input[type=button],[data-tab-current],[data-tz-offset],[data-navigate]")) return;
+      if (el.type === "checkbox" || el.type === "radio") {
+        if (initial ? el.defaultChecked : el.checked) out.push([el.name, el.value]);
+        return;
+      }
+      if (!el.name) return;
+      if (el.tagName === "SELECT") {
+        var all = Array.prototype.slice.call(el.options);
+        var on = all.filter(function (o) { return initial ? o.defaultSelected : o.selected; });
+        if (initial && !el.multiple) on = on.length ? on.slice(-1) : all.filter(function (o) { return !o.disabled; }).slice(0, 1);
+        on.forEach(function (o) { out.push([el.name, o.value]); });
+      } else if (el.type === "file") {
+        out.push([el.name, initial ? "" : Array.prototype.map.call(el.files, function (f) { return f.name + f.size; }).join()]);
+      } else if (!initial || el.type === "hidden") {
+        out.push([el.name, el.value]);
+      } else if (el.tagName === "TEXTAREA") {
+        out.push([el.name, el.defaultValue.replace(/\\r\\n?/g, "\\n")]);
+      } else {
+        // Through a copy, so the browser tidies the default as it does the live value (colours, dates, numbers).
+        var copy = el.cloneNode(false);
+        copy.value = el.defaultValue;
+        out.push([el.name, copy.value]);
+      }
+    });
+    return JSON.stringify(out);
+  }
+  var loaded = new Map();
+  function formChanged(form) { return loaded.has(form) && loaded.get(form) !== formState(form, false); }
+  // Every "Save..." button is active only while its form differs from what was
+  // loaded; putting a value back greys it out again. Without JavaScript the
+  // buttons simply stay active.
+  var saveButtons = [], syncQueued = false;
+  function syncSave() {
+    syncQueued = false;
+    saveButtons.forEach(function (b) {
+      var on = b.form.hasAttribute("data-unsaved") || formChanged(b.form);
+      b.disabled = !on;
+      b.title = on ? "" : "No changes to save";
+    });
+    document.querySelectorAll("[data-dirty-note]").forEach(function (n) { n.hidden = !(n.closest("form") && formChanged(n.closest("form"))); });
+  }
+  // After the event, so that the handlers which add rows, remove chips or fill hidden fields have run.
+  function queueSync() { if (!syncQueued) { syncQueued = true; setTimeout(syncSave, 0); } }
+  document.addEventListener("DOMContentLoaded", function () {
+    saveButtons = Array.prototype.filter.call(document.querySelectorAll("button[type=submit]"), function (b) {
+      return b.form && b.form.method === "post" && !b.disabled && !b.hasAttribute("data-save-always") && /^Save( |$)/.test(b.textContent.trim());
+    });
+    saveButtons.forEach(function (b) { loaded.set(b.form, formState(b.form, true)); });
+    syncSave();
+    ["input", "change", "click", "reset"].forEach(function (type) { document.addEventListener(type, queueSync); });
+  });
+  window.addEventListener("pageshow", queueSync);
   document.addEventListener("change", function (e) {
     var el = e.target;
     if (el.matches("[data-autosubmit]")) {
@@ -1123,26 +1196,19 @@ const UI_SCRIPT = `
     window.addEventListener("hashchange", fromHash);
     fromHash();
   }
-  // form[data-dirty-guard]: once something in it changes, leaving the page
+  // form[data-dirty-guard]: while something in it is changed, leaving the page
   // asks first - Save, Discard or Stay for links and other forms on the page,
   // the browser's own prompt for a reload or a closed tab.
   var guard = document.querySelector("form[data-dirty-guard]");
   var unsaved = document.getElementById("fi-unsaved");
   if (guard && unsaved) {
-    var dirty = false, leaving = false, proceed = null;
-    var mark = function () {
-      if (dirty) return;
-      dirty = true;
-      document.querySelectorAll("[data-dirty-note]").forEach(function (n) { n.hidden = false; });
-    };
-    guard.addEventListener("input", mark);
-    guard.addEventListener("change", function (e) { if (!e.target.matches("[data-navigate],[data-tab-current]")) mark(); });
-    guard.addEventListener("click", function (e) { if (e.target.closest("[data-append-template],[data-remove-closest],.multiselect")) mark(); });
+    var leaving = false, proceed = null;
+    var dirty = function () { return formChanged(guard); };
     guard.addEventListener("submit", function () { leaving = true; });
-    window.addEventListener("beforeunload", function (e) { if (dirty && !leaving) { e.preventDefault(); e.returnValue = ""; } });
+    window.addEventListener("beforeunload", function (e) { if (!leaving && dirty()) { e.preventDefault(); e.returnValue = ""; } });
     var ask = function (go) { proceed = go; unsaved.showModal(); };
     document.addEventListener("click", function (e) {
-      if (!dirty || leaving || e.metaKey || e.ctrlKey || e.shiftKey) return;
+      if (leaving || e.metaKey || e.ctrlKey || e.shiftKey || !dirty()) return;
       var a = e.target.closest("a[href]");
       if (!a || a.target === "_blank" || a.getAttribute("href").charAt(0) === "#" || a.hasAttribute("download")) return;
       // Cancel is the decision to discard: no second question.
@@ -1157,7 +1223,7 @@ const UI_SCRIPT = `
     }, true);
     document.addEventListener("submit", function (e) {
       var f = e.target;
-      if (!dirty || leaving || f === guard || f.getAttribute("form") === guard.id) return;
+      if (leaving || !dirty() || f === guard || f.getAttribute("form") === guard.id) return;
       var by = e.submitter;
       if (by && by.form === guard) return;
       e.preventDefault();
@@ -1288,7 +1354,7 @@ export function searchSelect(
 ): string {
   const currentLabel = options.find((o) => o.value === current)?.label ?? "";
   return `<div class="searchselect">
-    <input type="hidden" name="${escapeHtml(name)}" value="${escapeHtml(current)}" />
+    <input type="hidden" name="${escapeHtml(name)}" value="${escapeHtml(current)}" autocomplete="off" />
     <button type="button" class="ss-toggle"><span class="ss-label">${escapeHtml(currentLabel || placeholder)}</span></button>
     <div class="ss-menu">
       <input type="text" placeholder="Search..." />

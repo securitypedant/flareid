@@ -144,7 +144,8 @@ with `{"enabled": false}` turns it off) and `turnstile` (`mode`, `active`,
 values, the secret is write-only and never returned, and `mode: "on"` is a
 `400` until a site key and a secret (or the `TURNSTILE_SECRET_KEY` Worker
 secret) are present. A password set through the API that is in a breach is a
-`400` naming how often it appeared.
+`400` naming how often it appeared, unless the request also sends
+`allow_breached_password: true`, which is recorded in the audit log.
 
 Request bodies are validated against the schema in the spec: a wrong type is a
 `400` with `error: "invalid_request"` and a `message` naming the field.

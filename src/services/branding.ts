@@ -2,6 +2,7 @@ import {
   APP_NAME_MAX,
   BRAND_NAME_MAX,
   CUSTOM_CSS_MAX_BYTES,
+  base64ToBytes,
   DEFAULT_BRAND_NAME,
   LOGO_MAX_BYTES,
   SUBTITLE_MAX,
@@ -187,6 +188,19 @@ export async function saveDefaultCustomCss(ctx: ServiceCtx, css: unknown): Promi
   await setSetting(ctx.env, "custom_css", clean);
   await setSetting(ctx.env, "custom_css_hash", await cssHash(clean));
   await audit(ctx, "branding.custom_css_changed", DEFAULT_BRAND_NAME, { bytes: new TextEncoder().encode(clean).length });
+}
+
+/** The bytes of a base64 image, with or without its `data:image/...;base64,` prefix. */
+export function decodeImage(data: unknown): Uint8Array {
+  const raw = typeof data === "string" ? data.replace(/^data:[^,]*;base64,/, "").replace(/\s+/g, "") : "";
+  if (!raw) throw new ServiceError(400, "data must be the base64-encoded image.");
+  // Bounded before decoding: base64 is 4/3 of the bytes.
+  if (raw.length > Math.ceil((LOGO_MAX_BYTES * 4) / 3) + 4) throw new ServiceError(400, `A logo can be at most ${LOGO_MAX_BYTES / 1024} KB.`);
+  try {
+    return base64ToBytes(raw);
+  } catch {
+    throw new ServiceError(400, "data is not valid base64.");
+  }
 }
 
 /**

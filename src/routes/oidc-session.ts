@@ -5,6 +5,7 @@ import type { Env } from "../env.js";
 import { authPage, loginAppearance, msg, renderAuthMessage, requestLocale, type AuthMessage } from "../lib/login-views.js";
 import { t, type MessageKey } from "../lib/i18n.js";
 import { escapeHtml, scriptTag } from "../lib/html.js";
+import { allowAppIcons } from "../lib/app-icons.js";
 import { getClientByClientId } from "../lib/db.js";
 import { clearSessionCookies, getSession, getSessionCheckSid, oidcSid, revokeSession, sessionLiveByOidcSid } from "../lib/sessions.js";
 import { authorizeErrorRedirect, effectiveClaimGroups, recordConsent } from "../lib/oidc.js";
@@ -48,11 +49,13 @@ oidcSession.get("/consent/:id", async (c) => {
   const appearance = await loginAppearance(c, { userId: found.pending.userId, locale: uiLocale });
   const { appName, locale } = appearance;
   const tx = (key: MessageKey, vars?: Record<string, string>) => escapeHtml(t(locale, key, vars));
+  allowAppIcons(c, [client.logo_uri]);
   return c.html(
     authPage(
       t(locale, "consent.title"),
       appearance,
       `
+      ${client.logo_uri ? `<div class="auth-client"><img class="auth-client-logo" src="${escapeHtml(client.logo_uri)}" alt="" referrerpolicy="no-referrer" data-hide-on-error /></div>` : ""}
       <h1>${tx("consent.heading", { client: client.name })}</h1>
       <p class="sub" id="consent-asking">${tx("consent.asking", { appName })}</p>
       <ul class="consent-list" aria-labelledby="consent-asking">

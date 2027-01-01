@@ -3,6 +3,7 @@ import type { Env } from "../env.js";
 import { authPage, loginAppearance, msg, renderAuthMessage } from "../lib/login-views.js";
 import { t, type MessageKey } from "../lib/i18n.js";
 import { escapeHtml } from "../lib/html.js";
+import { allowAppIcons } from "../lib/app-icons.js";
 import { getClientByClientId, getUserById, getUserGroupIds } from "../lib/db.js";
 import { appAccessAllowed } from "../services/clients.js";
 import { getSession } from "../lib/sessions.js";
@@ -144,11 +145,13 @@ device.get("/device", async (c) => {
   const appearanceForUser = await loginAppearance(c, { userId: session.userId });
   const txu = (key: MessageKey, vars?: Record<string, string>) => escapeHtml(t(appearanceForUser.locale, key, vars));
 
+  allowAppIcons(c, [client.logo_uri]);
   return c.html(
     authPage(
       t(appearanceForUser.locale, "device.approveTitle"),
       appearanceForUser,
       `
+      ${client.logo_uri ? `<div class="auth-client"><img class="auth-client-logo" src="${escapeHtml(client.logo_uri)}" alt="" referrerpolicy="no-referrer" data-hide-on-error /></div>` : ""}
       <h1>${txu("device.approveHeading", { client: client.name })}</h1>
       <p class="sub">${txu("device.approveBody", { appName })}</p>
       <ul class="consent-list">

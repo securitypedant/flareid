@@ -79,7 +79,7 @@ Each source has its own **Sign-in policy** in the Sources table on the Server ta
 
 ### Mapping and correlation
 
-- **Inbound attribute mapping**: change how incoming SCIM fields map onto FlareID attributes.
-- **Correlation**: match an incoming user to an existing account (for example by employee number) instead of refusing a duplicate.
+- **Inbound attribute mapping**: change how incoming SCIM fields map onto FlareID attributes. Each row is for one source or for **Any source**, and all rows show in one table; use **Show** to narrow it to one source. Where a source has its own row for a field, that row wins.
+- **Correlation**: match an incoming user to an existing account (for example by employee number) instead of refusing a duplicate. Each source has its own match keys; a source with none uses the keys for **Any source**.
 
 Changes that arrive over SCIM flow on to your outbound targets.

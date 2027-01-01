@@ -46,7 +46,9 @@ Applying a template creates the same record as the manual form — nothing is lo
 
 ## App icons
 
-Every app can carry a **Logo URL** (on its page, https only) — the mark shown on its tile in users' **Applications** page, and for OIDC clients also on the sign-in page. Leave it empty for the default letter tile. Catalog apps get their icon automatically from `/catalog-icons/`.
+Give an app an icon on its page (or while you create it): under **Icon**, select **Choose image...** and then **Save**. A large picture is shrunk for you; square ones look best. You can enter an https image address instead, and **Remove** takes the icon away.
+
+The icon shows in the admin console and to the people who use the app: in their **Applications**, **Access** and connected apps, and for OIDC clients on the sign-in, consent and device approval pages. An app without one shows its initial. Catalog apps get their icon automatically.
 
 ## Provisioning
 

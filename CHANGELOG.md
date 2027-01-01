@@ -4,6 +4,36 @@ Notable changes to FlareID. This project follows [semantic
 versioning](https://semver.org/) from v1.0.0 onward; until then, minor versions
 may break things.
 
+## [4.28.0] - 2027-01-01
+
+### Added
+- **Icons for applications.** An OIDC client or SAML app has an Icon field:
+  choose an image (shrunk in the browser) or enter an https address. It shows
+  across the admin console and to the people who use the app: Applications,
+  Access, connected apps, and the sign-in, consent and device approval pages.
+  An app without one shows its initial. In the API, `logo_uri` on clients and
+  service providers, and `PUT`/`DELETE .../icon` to upload or remove one.
+- **Administrators can set a breached password.** Setting someone's password
+  still warns when it appears in known breaches, and now offers to use it
+  anyway; the password policy still applies and the choice is recorded in the
+  audit log. In the API, `allow_breached_password` when creating a user or
+  resetting a password.
+- **Inbound attribute mapping and correlation per SCIM source.** The mapping
+  table on the SCIM Server tab has a Source column: each row applies to one
+  source or to any, all rows show together, and a Show filter narrows the
+  table to one source. Where a source has its own row for a field it wins
+  over the row for any source. Correlation has a row of match keys per
+  source; a source with none uses the keys for any source. Existing
+  mappings and keys carry on as the "any source" ones.
+  `GET`/`PUT /api/v1/scim/mappings` and `/api/v1/scim/correlation` take an
+  optional `source_id`. Removing a source removes its mappings and keys.
+
+### Changed
+- **Save buttons are active only when there is something to save.** On every
+  form, Save is greyed out until a value differs from what was loaded, and
+  again when the change is undone. The "Unsaved changes" prompt on user and
+  group pages follows the same rule.
+
 ## [4.27.7] - 2026-12-29
 
 ### Added

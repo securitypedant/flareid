@@ -253,10 +253,27 @@ export async function deleteAssetIfUnused(env: Env, id: number | null | undefine
   await env.DB.prepare(
     `DELETE FROM brand_assets WHERE id = ?1
        AND NOT EXISTS (SELECT 1 FROM brands WHERE logo_asset_id = ?1)
-       AND NOT EXISTS (SELECT 1 FROM idp_settings WHERE key = 'brand_logo_asset_id' AND value = CAST(?1 AS TEXT))`
+       AND NOT EXISTS (SELECT 1 FROM idp_settings WHERE key = 'brand_logo_asset_id' AND value = CAST(?1 AS TEXT))
+       AND NOT EXISTS (SELECT 1 FROM oauth_clients WHERE logo_uri LIKE '%/brand/logo/' || ?1 || '-%')
+       AND NOT EXISTS (SELECT 1 FROM saml_service_providers WHERE logo_uri LIKE '%/brand/logo/' || ?1 || '-%')`
   )
     .bind(id)
     .run();
+}
+
+/**
+ * Deletes uploaded images nothing refers to any more: an app's replaced or
+ * removed icon, or a deleted app's. Only ones older than `before`, so an
+ * upload whose app is still being saved is never taken.
+ */
+export function sweepUnusedAssets(env: Env, before: string): D1PreparedStatement {
+  return env.DB.prepare(
+    `DELETE FROM brand_assets WHERE created_at < ?1
+       AND NOT EXISTS (SELECT 1 FROM brands WHERE logo_asset_id = brand_assets.id)
+       AND NOT EXISTS (SELECT 1 FROM idp_settings WHERE key = 'brand_logo_asset_id' AND value = CAST(brand_assets.id AS TEXT))
+       AND NOT EXISTS (SELECT 1 FROM oauth_clients WHERE logo_uri LIKE '%/brand/logo/' || brand_assets.id || '-%')
+       AND NOT EXISTS (SELECT 1 FROM saml_service_providers WHERE logo_uri LIKE '%/brand/logo/' || brand_assets.id || '-%')`
+  ).bind(before);
 }
 
 /** A logo for GET /brand/logo/:file, when the name (id, hash and extension) is exactly the asset's. */

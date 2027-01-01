@@ -148,6 +148,39 @@ describe("breached-password check", () => {
     expect(await res.text()).toContain("This password has appeared in a data breach 42 times; choose another.");
   });
 
+  it("lets an administrator overrule the breach refusal, but not the policy, and records it", async () => {
+    const { apiKey } = await bootstrapInstance({ domain: "horizon.test" });
+    stubFetch();
+    await apiCall("/api/v1/users", { token: apiKey, body: { username: "pat", given_name: "Pat", status: "active" } });
+    const id = (await env.DB.prepare("SELECT id FROM users WHERE username = 'pat'").first<{ id: number }>())!.id;
+    const set = async (action: string, fields: Record<string, string>) =>
+      SELF.fetch(`${BASE}/admin/users/${id}/${action}`, { method: "POST", headers: { ...FORM, Cookie: await adminCookie() }, body: new URLSearchParams(fields).toString(), redirect: "manual" });
+    const hash = async () => (await env.DB.prepare("SELECT password_hash AS h FROM users WHERE id = ?").bind(id).first<{ h: string }>())!.h;
+    const before = await hash();
+
+    // The choice appears with the breach refusal, not with a policy one.
+    const refused = await set("reset-password", { password: BREACHED, require_chosen: "1" });
+    expect(refused.status).toBe(400);
+    expect(await refused.text()).toContain('name="allow_breached_password"');
+    const short = await set("reset-password", { password: "x", require_chosen: "1", allow_breached_password: "1" });
+    expect(short.status).toBe(400);
+    expect(await short.text()).not.toContain('name="allow_breached_password"');
+    expect(await hash()).toBe(before);
+
+    expect((await set("reset-password", { password: BREACHED, allow_breached_password: "1" })).status).toBe(200);
+    const after = await hash();
+    expect(after).not.toBe(before);
+    const logged = await env.DB.prepare("SELECT details FROM audit_log WHERE action = 'user.password_reset' ORDER BY id DESC LIMIT 1").first<{ details: string }>();
+    expect(JSON.parse(logged!.details)).toMatchObject({ chosen: true, breached_password_allowed: true });
+    expect(logged!.details).not.toContain(BREACHED);
+
+    // The activate page and the API offer the same.
+    expect(await (await set("activate", { password: BREACHED })).text()).toContain('name="allow_breached_password"');
+    expect((await set("activate", { password: BREACHED, allow_breached_password: "1" })).status).toBe(302);
+    expect((await apiCall("/api/v1/users/pat/reset-password", { token: apiKey, body: { password: BREACHED, allow_breached_password: true } })).status).toBe(200);
+    expect((await apiCall("/api/v1/users", { token: apiKey, body: { username: "sam", given_name: "Sam", password: BREACHED, allow_breached_password: true } })).status).toBe(201);
+  });
+
   it("refuses a breached default password on save, on apply-to-all, and at setup", async () => {
     const { apiKey } = await bootstrapInstance({ domain: "horizon.test" });
     stubFetch();

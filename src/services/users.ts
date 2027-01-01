@@ -15,17 +15,30 @@ import { isSourceOwned, masteredFieldsFor, SCIM_USERS_SYSTEM, syncScimUsersGroup
 import { drainScimDeprovisionQueue, scimDeprovisionStatements } from "../lib/scim-client.js";
 import { deleteUserStatements, revokeAllSessionsForUser, revokeTokensForUser } from "../lib/sessions.js";
 import { emitAndDrain, SSF_EVENTS } from "../lib/ssf.js";
-import { resolveNewAccountPassword } from "../lib/settings.js";
-import { newPasswordError } from "../lib/breached-passwords.js";
+import { getPasswordPolicy, resolveNewAccountPassword, validatePassword } from "../lib/settings.js";
+import { breachedPasswordError } from "../lib/breached-passwords.js";
 import { removePasskey } from "../lib/passkeys.js";
 import { deleteTrustedDevicesForUser } from "../lib/trusted-devices.js";
 import { assertEmailsUsable, setUserEmails, UserEmailError, type UserEmailInput } from "../lib/user-emails.js";
 import { assertPhonesUsable, setUserPhones, UserPhoneError, type UserPhoneInput } from "../lib/user-phones.js";
 import { parseIdentifier, USERNAME_PATTERN } from "../lib/identifier.js";
 import type { UserRow } from "../lib/types.js";
-import { afterResponse, audit, ServiceError, type ServiceCtx } from "./context.js";
+import { afterResponse, audit, BreachedPasswordError, ServiceError, type ServiceCtx } from "./context.js";
 import { assertMayAssignGroups, assertMayTouchUser, assertNoAdminRoleGrant } from "./guards.js";
 import { scimConfigured, syncGroupBestEffort, syncUserBestEffort } from "./scim-sync.js";
+
+/**
+ * Refuses a password an administrator chose for someone when it breaks the
+ * policy or appears in known breaches. `allowBreached` accepts the latter
+ * (never a policy failure); returns whether that was needed, for the audit log.
+ */
+async function checkChosenPassword(env: Env, password: string, allowBreached = false): Promise<{ breached: boolean }> {
+  const policyError = validatePassword(password, await getPasswordPolicy(env));
+  if (policyError) throw new ServiceError(400, policyError);
+  const breached = await breachedPasswordError(env, password);
+  if (breached && !allowBreached) throw new BreachedPasswordError(breached);
+  return { breached: Boolean(breached) };
+}
 
 /** Either the shared default password, or a freshly generated one that respects the configured complexity policy - per the "New account password" setting. */
 export async function generateAccountPassword(env: Env): Promise<string> {
@@ -101,6 +114,8 @@ export interface NewUser {
   groupIds: number[];
   /** A chosen password (checked against the policy); omitted = the "New account password" setting. */
   password?: string;
+  /** Accept a chosen password that appears in known breaches. */
+  allowBreached?: boolean;
   status?: "active" | "disabled";
   /** Contact address for email, when not the UPN. */
   email?: string;
@@ -154,10 +169,7 @@ export async function createUser(ctx: ServiceCtx, input: NewUser): Promise<{ id:
     if (e instanceof UserEmailError) throw new ServiceError(400, e.message);
     throw e;
   }
-  if (input.password) {
-    const policyError = await newPasswordError(ctx.env, input.password);
-    if (policyError) throw new ServiceError(400, policyError);
-  }
+  const { breached } = input.password ? await checkChosenPassword(ctx.env, input.password, input.allowBreached) : { breached: false };
 
   await assertNoAdminRoleGrant(ctx, null, {
     id: 0,
@@ -549,14 +561,11 @@ export async function setUserSourceDetached(ctx: ServiceCtx, id: number, detache
 }
 
 /** Sets a chosen password (policy-checked) or generates one. A reset is a compromise response: every session and token ends. */
-export async function resetUserPassword(ctx: ServiceCtx, id: number, chosen: string): Promise<{ password: string; user: UserRow }> {
+export async function resetUserPassword(ctx: ServiceCtx, id: number, chosen: string, opts: { allowBreached?: boolean } = {}): Promise<{ password: string; user: UserRow }> {
   const user = await getUserById(ctx.env, id);
   if (!user) throw new ServiceError(404, "Not found");
   await assertMayTouchUser(ctx, id);
-  if (chosen) {
-    const policyError = await newPasswordError(ctx.env, chosen);
-    if (policyError) throw new ServiceError(400, policyError);
-  }
+  const { breached } = chosen ? await checkChosenPassword(ctx.env, chosen, opts.allowBreached) : { breached: false };
   const password = chosen || (await generateAccountPassword(ctx.env));
   const { hash, salt, iterations } = await hashPassword(password, ctx.env);
   await ctx.env.DB.prepare("UPDATE users SET password_hash = ?, password_salt = ?, password_iterations = ?, updated_at = ?, password_changed_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ?")
@@ -573,7 +582,7 @@ export async function resetUserPassword(ctx: ServiceCtx, id: number, chosen: str
   await resetUserMfa(ctx, id);
   await revokeAllSessionsForUser(ctx.env, id);
   await revokeTokensForUser(ctx.env, id);
-  await audit(ctx, "user.password_reset", user.upn, { chosen: Boolean(chosen) });
+  await audit(ctx, "user.password_reset", user.upn, { chosen: Boolean(chosen), ...(breached ? { breached_password_allowed: true } : {}) });
   await afterResponse(ctx, () => emitAndDrain(ctx.env, SSF_EVENTS["caep.credential-change"], { format: "email", email: user.upn }));
   return { password, user };
 }
@@ -602,18 +611,18 @@ export async function revokeUserSessions(ctx: ServiceCtx, id: number): Promise<n
 }
 
 /** The OAuth apps a user currently holds tokens for. */
-export async function connectedApps(env: Env, id: number): Promise<{ id: number; client_id: string; name: string }[]> {
+export async function connectedApps(env: Env, id: number): Promise<{ id: number; client_id: string; name: string; logo_uri: string | null }[]> {
   const { results } = await env.DB.prepare(
-    `SELECT DISTINCT oc.id, oc.client_id, oc.name FROM access_tokens at
+    `SELECT DISTINCT oc.id, oc.client_id, oc.name, oc.logo_uri FROM access_tokens at
      JOIN oauth_clients oc ON oc.client_id = at.client_id
      WHERE at.user_id = ? AND at.expires_at > ?
      UNION
-     SELECT DISTINCT oc.id, oc.client_id, oc.name FROM refresh_tokens rt
+     SELECT DISTINCT oc.id, oc.client_id, oc.name, oc.logo_uri FROM refresh_tokens rt
      JOIN oauth_clients oc ON oc.client_id = rt.client_id
      WHERE rt.user_id = ? AND rt.revoked_at IS NULL`
   )
     .bind(id, new Date().toISOString(), id)
-    .all<{ id: number; client_id: string; name: string }>();
+    .all<{ id: number; client_id: string; name: string; logo_uri: string | null }>();
   return results;
 }
 
