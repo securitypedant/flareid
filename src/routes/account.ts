@@ -31,6 +31,7 @@ import { sealMaybe, unsealMaybe } from "../lib/sealed.js";
 import { markConsumed } from "../lib/one-shot.js";
 import { sha256Hex } from "../lib/tokens.js";
 import { PASSKEY_REGISTER_SCRIPT } from "../lib/passkey-scripts.js";
+import { explainRiskMoves } from "../lib/risk.js";
 import { Hono, type Context, type MiddlewareHandler } from "hono";
 import { brandFor } from "../lib/brands.js";
 import QRCode from "qrcode";
@@ -209,7 +210,7 @@ account.get("/account", async (c) => {
       `
       ${savedBanner(c)}
       ${cardSection(`
-        <div class="row between" style="align-items:flex-start; gap:18px;">
+        <div class="row between profile" style="align-items:flex-start; gap:18px;">
           <div style="flex:1; min-width:0;">
             <h2>Profile</h2>
             <p class="muted">Everything this directory holds about you. These values are managed by your administrator - ask them if something is wrong.</p>
@@ -244,7 +245,7 @@ account.get("/account", async (c) => {
             ${avatar(user.id, user.display_name, "lg", { upn: user.upn, v: photoV ?? "none" })}
             ${
               photoMastered
-                ? '<p class="muted" style="font-size:0.75rem; margin-top:6px; max-width:180px;">Your photo is managed by your HR system.</p>'
+                ? '<p class="muted" style="font-size:0.75rem; margin-top:6px; max-width:180px; margin-left:auto; margin-right:auto;">Your photo is managed by your HR system.</p>'
                 : `<form method="POST" action="/account/photo" enctype="multipart/form-data" style="margin-top:10px;">
                     <label class="secondary photo-upload-btn" style="cursor:pointer; display:inline-block;">
                       Change photo
@@ -252,7 +253,7 @@ account.get("/account", async (c) => {
                     </label>
                   </form>
                   <form method="POST" action="/account/photo/remove" style="margin-top:4px;"><button class="link-button" type="submit" style="font-size:0.75rem;">Remove photo</button></form>
-                  <p class="muted" style="font-size:0.75rem; margin-top:6px; max-width:180px;">PNG, JPG, WebP or GIF up to 1 MB.</p>`
+                  <p class="muted" style="font-size:0.75rem; margin-top:6px; max-width:180px; margin-left:auto; margin-right:auto;">PNG, JPG, WebP or GIF up to 1 MB.</p>`
             }
           </div>
         </div>
@@ -278,7 +279,7 @@ account.get("/account", async (c) => {
         <p class="muted">Verified entries can sign you in. Add one and we send a code to the address or number to prove it's yours.</p>
         ${
           myEmails.length + myPhones.length
-            ? `<table><thead><tr><th>Value</th><th>Kind</th><th>Status</th><th></th></tr></thead><tbody>
+            ? `<table class="stack"><thead><tr><th>Value</th><th>Kind</th><th>Status</th><th></th></tr></thead><tbody>
           ${[
             ...myEmails.map((e) => ({ kind: "email" as const, value: e.email, verified: e.verified, primary: e.is_primary })),
             ...myPhones.map((p) => ({ kind: "phone" as const, value: p.phone, verified: p.verified, primary: p.is_primary })),
@@ -286,8 +287,8 @@ account.get("/account", async (c) => {
             .map(
               (a) => `<tr>
                 <td>${escapeHtml(a.value)}</td>
-                <td>${a.kind === "email" ? "Email" : "Phone"}</td>
-                <td>${a.verified ? '<span class="badge badge-active">verified</span>' : '<span class="badge badge-disabled">unverified</span>'}${a.primary ? ' <span class="badge">primary</span>' : ""}</td>
+                <td data-label="Kind">${a.kind === "email" ? "Email" : "Phone"}</td>
+                <td data-label="Status">${a.verified ? '<span class="badge badge-active">verified</span>' : '<span class="badge badge-disabled">unverified</span>'}${a.primary ? ' <span class="badge">primary</span>' : ""}</td>
                 <td><div class="alias-actions">${
                   a.verified
                     ? ""
@@ -491,24 +492,26 @@ account.get("/account/access", async (c) => {
     managedGroups(c.env, user.id),
     myAccessHistory(c.env, user.id),
   ]);
+  // Moves between the User Risk groups say why, in words meant for the person.
+  const riskNotes = membershipEvents.some((e) => e.risk_level) ? await explainRiskMoves(c.env, user.id, membershipEvents.filter((e) => e.risk_level)) : new Map<number, string>();
   allowAppIcons(c, [...myRequests, ...membershipEvents].map((r) => r.target_logo));
   const kindBadge = (t: string) => `<span class="badge">${t === "group" ? "Group" : t === "oidc_app" ? "OIDC app" : t === "saml_app" ? "SAML app" : "Access app"}</span>`;
   // Requests and membership changes, newest first, in one timeline.
   const history = [
     ...myRequests.map((r) => ({ at: r.created_at, html: `<tr>
       <td>${r.target_type === "group" ? escapeHtml(r.target_name) : appLabel(r.target_logo, r.target_name)} ${kindBadge(r.target_type)}${r.reason ? `<br/><span class="muted" style="font-size:12px;">${escapeHtml(r.reason)}</span>` : ""}</td>
-      <td class="muted">Requested</td>
-      <td class="muted">${ts(r.created_at)}</td>
-      <td><span class="badge badge-status ${r.status === "pending" ? "badge-pending" : r.status === "approved" ? "badge-active" : "badge-disabled"}">${{ pending: "Waiting", approved: "Approved", denied: "Denied", cancelled: "Withdrawn" }[r.status] ?? r.status}</span>${
+      <td data-label="Event" class="muted">Requested</td>
+      <td data-label="When" class="muted">${ts(r.created_at)}</td>
+      <td data-label="Status"><span class="badge badge-status ${r.status === "pending" ? "badge-pending" : r.status === "approved" ? "badge-active" : "badge-disabled"}">${{ pending: "Waiting", approved: "Approved", denied: "Denied", cancelled: "Withdrawn" }[r.status] ?? r.status}</span>${
         r.status !== "pending" && r.status !== "cancelled" && r.note ? `<br/><span class="muted" style="font-size:12px;">${escapeHtml(r.note)}</span>` : ""
       }</td>
-      <td>${r.status === "pending" ? `<form method="POST" action="/account/access/requests/${r.id}/cancel">${iconButton("xmark", "Withdraw request", { danger: true })}</form>` : ""}</td>
+      <td>${r.status === "pending" ? rowActions(`<form method="POST" action="/account/access/requests/${r.id}/cancel">${iconButton("xmark", "Withdraw request", { danger: true })}</form>`) : ""}</td>
     </tr>` })),
     ...membershipEvents.map((e) => ({ at: e.at, html: `<tr>
-      <td>${e.target_type === "group" ? escapeHtml(e.target_name || "(deleted)") : appLabel(e.target_logo, e.target_name || "(deleted)")} ${kindBadge(e.target_type)}</td>
-      <td class="muted">${e.action === "added" ? "Access granted" : "Access removed"}</td>
-      <td class="muted">${ts(e.at)}</td>
-      <td><span class="badge badge-status ${e.action === "added" ? "badge-active" : "badge-disabled"}">${e.action === "added" ? "Added" : "Removed"}</span></td>
+      <td>${e.target_type === "group" ? escapeHtml(e.target_name || "(deleted)") : appLabel(e.target_logo, e.target_name || "(deleted)")} ${kindBadge(e.target_type)}${riskNotes.has(e.id) ? `<br/><span class="muted" style="font-size:12px;">${escapeHtml(riskNotes.get(e.id)!)}</span>` : ""}</td>
+      <td class="muted" data-label="Event">${e.risk_level ? "Risk level changed" : e.action === "added" ? "Access granted" : "Access removed"}</td>
+      <td data-label="When" class="muted">${ts(e.at)}</td>
+      <td data-label="Status"><span class="badge badge-status ${e.action === "added" ? "badge-active" : "badge-disabled"}">${e.action === "added" ? "Added" : "Removed"}</span></td>
       <td></td>
     </tr>` })),
   ].sort((a, b) => b.at.localeCompare(a.at));
@@ -538,7 +541,7 @@ account.get("/account/access", async (c) => {
           history.length
             ? `<h3 style="margin-top:16px;">Access history</h3>
                <p class="muted">Your requests, and every time you were added to or removed from a group or app.</p>
-               <table>
+               <table class="stack">
                  <thead><tr><th>For</th><th>Event</th><th>When</th><th>Status</th><th></th></tr></thead>
                  <tbody>${history.map((h) => h.html).join("")}</tbody>
                </table>`
@@ -552,15 +555,15 @@ account.get("/account/access", async (c) => {
           ? cardSection(`
         <h2>Groups you manage</h2>
         <p class="muted">You own these groups' membership - add or remove people and answer requests to join.</p>
-        <table>
+        <table class="stack">
           <thead><tr><th>Group</th><th>Members</th><th>Waiting</th><th></th></tr></thead>
           <tbody>
             ${managed
               .map(
                 (g) => `<tr>
                   <td>${escapeHtml(g.name)}${g.description ? `<br/><span class="muted" style="font-size:12px;">${escapeHtml(g.description)}</span>` : ""}</td>
-                  <td class="muted">${g.member_count}</td>
-                  <td>${g.pending ? `<span class="badge badge-pending">${g.pending}</span>` : '<span class="muted">-</span>'}</td>
+                  <td data-label="Members" class="muted">${g.member_count}</td>
+                  <td data-label="Waiting">${g.pending ? `<span class="badge badge-pending">${g.pending}</span>` : '<span class="muted">-</span>'}</td>
                   <td style="text-align:right;">${rowActions(iconLink(`/account/groups/${g.id}`, "edit", "Manage"))}</td>
                 </tr>`
               )
@@ -607,20 +610,20 @@ account.get("/account/groups/:id", async (c) => {
         <h2>Requests ${pending.length ? `<span class="badge badge-pending">${pending.length}</span>` : ""}</h2>
         ${
           pending.length
-            ? `<table>
+            ? `<table class="stack">
                 <thead><tr><th>Person</th><th>Reason</th><th>Asked</th><th></th></tr></thead>
                 <tbody>
                   ${pending
                     .map(
                       (r) => `<tr>
                         <td>${avatar(r.user_id, r.display_name, "sm", { upn: r.upn })}${escapeHtml(r.display_name)}<br/><span class="muted" style="font-size:12px; padding-left:36px; display:block;">${escapeHtml(r.upn)}</span></td>
-                        <td class="muted">${escapeHtml(r.reason || "—")}</td>
-                        <td class="muted">${ts(r.created_at)}</td>
-                        <td style="white-space:nowrap;">
+                        <td data-label="Reason" class="muted">${escapeHtml(r.reason || "—")}</td>
+                        <td data-label="Asked" class="muted">${ts(r.created_at)}</td>
+                        <td>
                           ${
                             r.user_id === user.id
                               ? '<span class="muted" style="font-size:12px;">Your request - another approver must decide it.</span>'
-                              : `<form method="POST" action="/account/groups/${group.id}/requests/${r.id}" style="display:flex; gap:6px; align-items:center; margin:0;">
+                              : `<form method="POST" action="/account/groups/${group.id}/requests/${r.id}" class="request-decide" style="display:flex; gap:6px; align-items:center; margin:0;">
                             <input type="text" name="note" placeholder="Note (optional)" style="width:130px; margin:0;" />
                             <button class="secondary" type="submit" name="decision" value="approved" style="margin:0;">Approve</button>
                             <button class="secondary" type="submit" name="decision" value="denied" style="margin:0;">Deny</button>
@@ -638,17 +641,17 @@ account.get("/account/groups/:id", async (c) => {
       ${cardSection(`
         <div class="card-head">
           <h2>Members <span class="muted" style="font-weight:500;">(${members.total})</span></h2>
-          <form method="GET" class="inline-field" style="margin:0;">
+          <form method="GET" class="inline-field member-search" style="margin:0;">
             <input type="search" name="search" value="${escapeHtml(search)}" placeholder="Find a person by name or UPN" style="margin:0; width:260px;" />
             <button class="secondary" type="submit">Search</button>
           </form>
         </div>
         ${
           members.rows.length
-            ? `<table><thead><tr><th>Name</th><th>UPN</th><th></th></tr></thead><tbody>
+            ? `<table class="stack"><thead><tr><th>Name</th><th>UPN</th><th></th></tr></thead><tbody>
                 ${members.rows
                   .map(
-                    (u) => `<tr><td>${avatar(u.id, u.display_name, "sm", { upn: u.upn })}${escapeHtml(u.display_name)}</td><td>${escapeHtml(u.upn)}</td><td style="text-align:right;"><form method="POST" action="/account/groups/${group.id}/members/${u.id}/remove" style="margin:0;" ${confirmAttrs(`Remove ${u.display_name} from ${group.name}?`, { title: "Remove this member?", action: "Remove" })}>${iconButton("trash", "Remove", { danger: true })}</form></td></tr>`
+                    (u) => `<tr><td>${avatar(u.id, u.display_name, "sm", { upn: u.upn })}${escapeHtml(u.display_name)}</td><td data-label="UPN">${escapeHtml(u.upn)}</td><td style="text-align:right;"><form method="POST" action="/account/groups/${group.id}/members/${u.id}/remove" style="margin:0;" ${confirmAttrs(`Remove ${u.display_name} from ${group.name}?`, { title: "Remove this member?", action: "Remove" })}>${iconButton("trash", "Remove", { danger: true })}</form></td></tr>`
                   )
                   .join("")}
               </tbody></table>
@@ -769,8 +772,8 @@ account.get("/account/security", async (c) => {
     methodRow("passkeys", "Passkeys", "Sign in with your device's fingerprint, face or PIN - no password or code needed.", on(passkeys.length > 0, `${passkeys.length} passkey${passkeys.length === 1 ? "" : "s"}`, "None"), `
         ${
           passkeys.length
-            ? `<table><thead><tr><th>Name</th><th>Added</th><th>Last used</th><th></th></tr></thead><tbody>
-                ${passkeys.map((p) => `<tr><td>${escapeHtml(p.name)}</td><td>${ts(p.created_at, { dateOnly: true })}</td><td>${p.last_used_at ? escapeHtml(relativeTime(p.last_used_at)) : "never"}</td>
+            ? `<table class="stack"><thead><tr><th>Name</th><th>Added</th><th>Last used</th><th></th></tr></thead><tbody>
+                ${passkeys.map((p) => `<tr><td>${escapeHtml(p.name)}</td><td data-label="Added">${ts(p.created_at, { dateOnly: true })}</td><td data-label="Last used">${p.last_used_at ? escapeHtml(relativeTime(p.last_used_at)) : "never"}</td>
                   <td>${rowActions(`<form method="POST" action="/account/passkeys/${encodeURIComponent(p.id)}/remove" ${confirmAttrs("You will no longer be able to sign in with this passkey.", { title: "Remove this passkey?", action: "Remove passkey", danger: true })}>${iconButton("trash", "Remove", { danger: true })}</form>`)}</td></tr>`).join("")}
               </tbody></table>`
             : ""
@@ -835,25 +838,25 @@ account.get("/account/security", async (c) => {
 
       <h2 class="section-title">Sessions and devices</h2>
       ${cardSection(`
-        <div class="row between">
+        <div class="row between head-action">
           <h2 style="margin:0;">Active sessions</h2>
           ${sessions.length > 1 ? `<form method="POST" action="/account/sessions/revoke-others" ${confirmAttrs("Every session except this one will be signed out. Other devices will need to sign in again.", { title: "Sign out all other sessions?", action: "Sign out others" })}><button class="secondary" type="submit">Sign out all other sessions</button></form>` : ""}
         </div>
-        <table style="margin-top:10px;">
+        <table class="stack" style="margin-top:10px;">
           <thead><tr><th>Started</th><th>Last active</th><th>IP</th><th>Device</th><th></th></tr></thead>
           <tbody>
             ${sessions
               .map(
                 (s) => `<tr>
                   <td>${ts(s.created_at)}</td>
-                  <td>${escapeHtml(relativeTime(s.last_seen_at))}</td>
-                  <td class="muted">${escapeHtml(s.ip ?? "unknown")}</td>
-                  <td class="muted">${escapeHtml(describeUserAgent(s.user_agent) || "-")}</td>
+                  <td data-label="Last active">${escapeHtml(relativeTime(s.last_seen_at))}</td>
+                  <td data-label="IP" class="muted">${escapeHtml(s.ip ?? "unknown")}</td>
+                  <td data-label="Device" class="muted">${escapeHtml(describeUserAgent(s.user_agent) || "-")}</td>
                   <td>${
                     s.id === currentSessionId
                       ? '<div class="row-actions"><span class="badge badge-active">This device</span></div>'
                       : rowActions(
-                          `<form method="POST" action="/account/sessions/${escapeHtml(s.id)}/report" confirmAttrs("The session is signed out straight away, and your administrator is asked to review your account. Change your password too if you think someone knows it.", { title: "Report this as not you?", action: "Report", danger: true })}>${iconButton("flag", "Report - this wasn't me", { danger: true })}</form>`,
+                          `<form method="POST" action="/account/sessions/${escapeHtml(s.id)}/report" ${confirmAttrs("The session is signed out straight away, and your administrator is asked to review your account. Change your password too if you think someone knows it.", { title: "Report this as not you?", action: "Report", danger: true })}>${iconButton("flag", "Report - this wasn't me", { danger: true })}</form>`,
                           `<form method="POST" action="/account/sessions/${escapeHtml(s.id)}/revoke" ${confirmAttrs("That device will need to sign in again.", { title: "Sign out this session?", action: "Sign out" })}>${iconButton("logOut", "Sign out", { danger: true })}</form>`
                         )
                   }</td>
@@ -869,17 +872,17 @@ account.get("/account/security", async (c) => {
         <p class="muted">Your recent sign-in attempts, successful and failed. Attempts you don't recognise? Change your password and sign out your other sessions.</p>
         ${
           signIns.length
-            ? `<table>
+            ? `<table class="stack">
           <thead><tr><th>When</th><th>Result</th><th>Method</th><th>IP</th><th>Device</th></tr></thead>
           <tbody>
             ${signIns
               .map(
                 (e) => `<tr>
                   <td>${ts(e.at)}</td>
-                  <td><span class="badge badge-status ${e.ok ? "badge-active" : "badge-disabled"}">${e.ok ? "Success" : "Failed"}</span>${e.reason ? `<br/><span class="muted" style="font-size:12px;">${escapeHtml(e.reason)}</span>` : ""}</td>
-                  <td>${escapeHtml(e.method || "-")}</td>
-                  <td class="muted">${escapeHtml(e.ip ?? "unknown")}</td>
-                  <td class="muted">${escapeHtml(e.device || "-")}</td>
+                  <td data-label="Result"><span class="badge badge-status ${e.ok ? "badge-active" : "badge-disabled"}">${e.ok ? "Success" : "Failed"}</span>${e.reason ? `<br/><span class="muted" style="font-size:12px;">${escapeHtml(e.reason)}</span>` : ""}</td>
+                  <td data-label="Method">${escapeHtml(e.method || "-")}</td>
+                  <td data-label="IP" class="muted">${escapeHtml(e.ip ?? "unknown")}</td>
+                  <td data-label="Device" class="muted">${escapeHtml(e.device || "-")}</td>
                 </tr>`
               )
               .join("")}
@@ -895,15 +898,15 @@ account.get("/account/security", async (c) => {
         <p class="muted">Devices you chose "Remember this device" on - MFA is skipped on these until they expire or you remove them.</p>
         ${
           devices.length > 0
-            ? `<table>
+            ? `<table class="stack">
                 <thead><tr><th>Added</th><th>Last used</th><th>IP</th><th></th></tr></thead>
                 <tbody>
                   ${devices
                     .map(
                       (d) => `<tr>
                         <td>${ts(d.created_at)}</td>
-                        <td>${escapeHtml(relativeTime(d.last_used_at))}</td>
-                        <td class="muted">${escapeHtml(d.ip ?? "unknown")}</td>
+                        <td data-label="Last used">${escapeHtml(relativeTime(d.last_used_at))}</td>
+                        <td data-label="IP" class="muted">${escapeHtml(d.ip ?? "unknown")}</td>
                         <td>${rowActions(`<form method="POST" action="/account/devices/${escapeHtml(d.id)}/report" ${confirmAttrs("The device is forgotten straight away, and your administrator is asked to review your account. Change your password too if you think someone knows it.", { title: "Report this as not you?", action: "Report", danger: true })}>${iconButton("flag", "Report - this wasn't me", { danger: true })}</form>`, `<form method="POST" action="/account/devices/${escapeHtml(d.id)}/revoke" ${confirmAttrs("This device will be asked for a verification code the next time it signs in.", { title: "Remove this remembered device?", action: "Remove device" })}>${iconButton("trash", "Remove", { danger: true })}</form>`)}</td>
                       </tr>`
                     )
@@ -918,14 +921,14 @@ account.get("/account/security", async (c) => {
         <h2>Connected apps</h2>
         ${
           connectedApps.length > 0
-            ? `<table>
+            ? `<table class="stack">
                 <thead><tr><th>App</th><th></th></tr></thead>
                 <tbody>
                   ${connectedApps
                     .map(
                       (app) => `<tr>
                         <td>${appLabel(app.logo_uri, app.name)}</td>
-                        <td><form method="POST" action="/account/apps/${app.id}/revoke" ${confirmAttrs(`You will need to sign in again the next time you use ${app.name}.`, { title: `Revoke access for ${app.name}?`, action: "Revoke access", danger: true })}>${iconButton("logOut", "Revoke access", { danger: true })}</form></td>
+                        <td><div class="row-actions"><form method="POST" action="/account/apps/${app.id}/revoke" ${confirmAttrs(`You will need to sign in again the next time you use ${app.name}.`, { title: `Revoke access for ${app.name}?`, action: "Revoke access", danger: true })}>${iconButton("logOut", "Revoke access", { danger: true })}</form></div></td>
                       </tr>`
                     )
                     .join("")}

@@ -28,15 +28,15 @@ Set it up under **Security → Risk engine**.
 | Impossible travel (faster than 900 km/h between sign-ins) | Sign-in request | 40 |
 | Tor | Sign-in request | 30 |
 | Hosting network (cloud and hosting ASNs; the list is editable) | Sign-in request | 15 |
-| New device (a browser not seen in 90 days) | Sign-in request | 5 |
+| New device (a browser and system, such as Safari on iOS, not seen in 90 days; browser updates don't count) | Sign-in request | 5 |
 | Breached password, checked at sign-in with Have I Been Pwned | FlareID | 40, sticky |
 | "This wasn't me" report | FlareID | 30, sticky, at least High |
 | Security signal from a Shared Signals transmitter | FlareID | 40, sticky, at least Medium |
 | Cloudflare Zero Trust risk level | Cloudflare | Mapped to a floor (High means at least High) |
 | Risky IP address: Cloudflare threat intelligence lists the sign-in IP (anonymiser, botnet, malware and so on) | Cloudflare | 30 |
-| Denied by Cloudflare Access: 3 denials in 60 minutes | Cloudflare | 20 |
+| Denied by Cloudflare Access: 5 denials in 60 minutes | Cloudflare | 10 |
 | Blocked by Gateway: 20 blocked DNS lookups in 24 hours | Cloudflare | 15 |
-| Account-takeover pattern: a password, second factor or passkey change within 24 hours of a risky sign-in | FlareID | 40, sticky |
+| Account-takeover pattern: a password change, or a second factor or passkey removed or replaced, within 24 hours of a risky sign-in. Adding a sign-in method doesn't count, and a new device alone doesn't make a sign-in risky | FlareID | 40, sticky |
 | Dormant account: a sign-in after 90 days without one | FlareID | 20 |
 
 Every signal can be switched off and has its own settings.

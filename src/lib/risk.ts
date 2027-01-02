@@ -2,7 +2,7 @@ import type { Env } from "../env.js";
 import { logAudit } from "./audit.js";
 import { getSetting, setSetting } from "./settings.js";
 import { getClientIp, recordRateAttempt } from "./rate-limit.js";
-import { sha256Hex } from "./tokens.js";
+import { describeUserAgent } from "./signin-history.js";
 
 /**
  * The user risk engine.
@@ -183,7 +183,7 @@ export const SIGNALS: SignalDef[] = [
   {
     key: "new_device",
     label: "New device",
-    description: "A sign-in from a browser this person has not used recently.",
+    description: "A sign-in from a browser and system (Safari on iOS, say) this person has not used recently. Browser updates do not count.",
     source: "Sign-in request",
     params: [{ key: "days", label: "Not seen in days", min: 1, max: 365 }],
     defaults: off(5, { days: 90 }),
@@ -238,7 +238,7 @@ export const SIGNALS: SignalDef[] = [
       { key: "count", label: "Denials", min: 1, max: 1000 },
       { key: "windowMinutes", label: "within minutes", min: 5, max: 1440 },
     ],
-    defaults: off(20, { count: 3, windowMinutes: 60 }),
+    defaults: off(10, { count: 5, windowMinutes: 60 }),
   },
   {
     key: "gateway_blocks",
@@ -254,7 +254,7 @@ export const SIGNALS: SignalDef[] = [
   {
     key: "takeover_pattern",
     label: "Account-takeover pattern",
-    description: "The password, a second factor or a passkey changed soon after a risky sign-in (new country or device, impossible travel, Tor, hosting network, risky IP, spraying or failed codes).",
+    description: "The password changed, or a second factor or passkey was removed or replaced, soon after a risky sign-in (new country, impossible travel, Tor, hosting network, risky IP, spraying or failed codes). Adding a sign-in method does not count.",
     source: "FlareID",
     params: [{ key: "windowHours", label: "Within hours", min: 1, max: 168 }],
     defaults: off(40, { sticky: true, windowHours: 24 }),
@@ -687,7 +687,8 @@ export async function assessSignIn(env: Env, userId: number, request: Request, o
   const cf = ((request as Request & { cf?: CfMeta }).cf ?? {}) as CfMeta;
   const ip = getClientIp(request);
   const ua = request.headers.get("User-Agent") ?? "";
-  const device = ua ? (await sha256Hex(ua)).slice(0, 16) : "";
+  // The browser and system, not the exact version: an update is not a new device.
+  const device = describeUserAgent(ua);
   const lat = cf.latitude !== undefined ? Number(cf.latitude) : NaN;
   const lon = cf.longitude !== undefined ? Number(cf.longitude) : NaN;
   const lookbackDays = Math.max(s.signals.new_country.days ?? 90, s.signals.new_device.days ?? 90);
@@ -722,8 +723,10 @@ export async function assessSignIn(env: Env, userId: number, request: Request, o
   if (cf.country === "T1") await addSignal(env, userId, "anonymizer", { ip, detail: "Signed in through Tor" });
   if (cf.asn && s.hostingAsns.includes(Number(cf.asn))) await addSignal(env, userId, "hosting_network", { ip, detail: `Signed in from ${cf.asOrganization ?? "a hosting network"} (AS${cf.asn})` });
   if (device && prior.length) {
-    const seen = within(s.signals.new_device.days ?? 90);
-    if (seen.length && !seen.some((p) => p.device === device)) await addSignal(env, userId, "new_device", { ip, detail: `A browser not seen in ${s.signals.new_device.days} days` });
+    // Older rows hold a hash of the whole User-Agent. They can't say
+    // which browser it was, so on their own they never make a device new.
+    const seen = within(s.signals.new_device.days ?? 90).filter((p) => p.device && !/^[0-9a-f]{16}$/.test(p.device));
+    if (seen.length && !seen.some((p) => p.device === device)) await addSignal(env, userId, "new_device", { ip, detail: `${device}: not seen in ${s.signals.new_device.days} days` });
   }
   const saf = s.signals.success_after_failures;
   if (saf.enabled) {
@@ -937,24 +940,23 @@ export async function pollGatewayBlocks(env: Env): Promise<number> {
 // The account-takeover pattern
 // ---------------------------------------------------------------------------
 
-/** Audit actions that change how someone signs in - the second half of a takeover. */
+/**
+ * Audit actions that replace or remove a way to sign in - the second half of a
+ * takeover. Adding one (a passkey, an authenticator app, email codes, first
+ * security questions) is left out on purpose: it secures the account.
+ */
 export const TAKEOVER_ACTIONS = new Map([
   ["user.password_changed_self", "Password changed"],
   ["user.password_reset_completed", "Password reset"],
-  ["user.passkey_added", "Passkey added"],
   ["user.passkey_removed", "Passkey removed"],
-  ["user.mfa_enrolled_passkey", "Passkey enrolled as second factor"],
-  ["user.mfa_enabled", "Authenticator app enrolled"],
   ["user.mfa_disabled", "Authenticator app removed"],
-  ["user.email_otp_enabled", "Email codes turned on"],
   ["user.email_otp_disabled", "Email codes turned off"],
-  ["user.security_questions_enabled", "Security questions set"],
   ["user.security_questions_changed", "Security questions changed"],
   ["user.mfa_backup_codes_regenerated", "Backup codes regenerated"],
 ]);
 
-/** The first half: signals that make a sign-in risky. */
-const RISKY_SIGN_IN = ["new_country", "impossible_travel", "anonymizer", "hosting_network", "new_device", "ip_reputation", "password_spray", "success_after_failures", "failed_mfa", "dormant_account"];
+/** The first half: signals that make a sign-in risky. A new device alone is not one: people change their password from a new phone all the time. */
+const RISKY_SIGN_IN = ["new_country", "impossible_travel", "anonymizer", "hosting_network", "ip_reputation", "password_spray", "success_after_failures", "failed_mfa", "dormant_account"];
 
 /** Called for a TAKEOVER_ACTIONS audit entry: fires when the change follows a risky sign-in within the window (resolved or not - the change itself may have resolved them). */
 export async function noteAccountChange(env: Env, userId: number | null, upn: string | undefined, action: string): Promise<void> {
@@ -1169,6 +1171,73 @@ export async function userRiskHistory(env: Env, userId: number, limit = 100): Pr
     ...levels.map((l) => ({ kind: "level" as const, at: l.at, label: `${levelLabel(l.from_level as RiskLevel)} → ${levelLabel(l.to_level as RiskLevel)}`, detail: l.cause, from: l.from_level, to: l.to_level, score: l.score, actor: l.actor })),
   ];
   return items.sort((a, b) => b.at.localeCompare(a.at)).slice(0, limit);
+}
+
+/**
+ * What each signal means to the person it is about. Fixed wording: no
+ * thresholds, IP addresses or administrator notes, which would help someone
+ * who has got into the account.
+ */
+const PERSON_REASONS: Record<SignalKey, string> = {
+  failed_password: "repeated wrong passwords",
+  failed_mfa: "repeated wrong codes after the right password",
+  success_after_failures: "a sign-in soon after repeated wrong passwords",
+  password_spray: "a sign-in from an address that tried many accounts",
+  new_country: "a sign-in from a new country",
+  impossible_travel: "sign-ins too far apart to travel between",
+  anonymizer: "a sign-in through Tor",
+  hosting_network: "a sign-in from a hosting provider's network",
+  new_device: "a sign-in from a new device or browser",
+  breached_password: "a password that appears in known breaches",
+  account_report: "a session or device you reported as not you",
+  shared_signal: "a security alert from another service",
+  cloudflare_risk: "Cloudflare's own risk rating",
+  ip_reputation: "a sign-in from an address known to be risky",
+  access_denied: "repeated refusals by Cloudflare Access",
+  gateway_blocks: "many blocked lookups from your devices",
+  takeover_pattern: "a change to how you sign in soon after an unusual sign-in",
+  dormant_account: "a sign-in after a long time away",
+};
+
+/**
+ * Why each move between the User Risk groups happened, by access history id.
+ * Worked out from the recorded level changes and the signals live at the time,
+ * so entries from before this existed are explained too. A move with no
+ * matching level change (its history has expired) is left out.
+ */
+export async function explainRiskMoves(env: Env, userId: number, moves: { id: number; at: string; action: "added" | "removed" }[]): Promise<Map<number, string>> {
+  const [s, changes, events] = await Promise.all([
+    getRiskSettings(env),
+    env.DB.prepare("SELECT at, from_level, to_level, cause, actor FROM risk_history WHERE user_id = ? ORDER BY at DESC LIMIT 200").bind(userId).all<{ at: string; from_level: RiskLevel; to_level: RiskLevel; cause: string; actor: string }>(),
+    env.DB.prepare("SELECT * FROM risk_events WHERE user_id = ? ORDER BY at DESC LIMIT 500").bind(userId).all<RiskEventRow>(),
+  ]);
+  const notes = new Map<number, string>();
+  for (const move of moves) {
+    // The group follows the level within moments of it being recorded.
+    const t = Date.parse(move.at);
+    const change = changes.results.find((h) => t - Date.parse(h.at) >= -1000 && t - Date.parse(h.at) < 30_000);
+    if (!change) continue;
+    // One move leaves a group and joins another: the reason goes on the one joined.
+    if (move.action === "removed" && change.to_level !== "none") {
+      notes.set(move.id, `Moved to ${levelLabel(change.to_level)}.`);
+      continue;
+    }
+    const moved = `${levelLabel(change.from_level)} to ${levelLabel(change.to_level)}`;
+    const rising = rank(change.to_level) > rank(change.from_level);
+    let why: string;
+    if (/^manual setting removed/.test(change.cause)) why = "an administrator removed a manual setting";
+    else if (/^(set at least|pinned|manual)/.test(change.cause)) why = "set by an administrator";
+    else if (/^cleared by/.test(change.cause)) why = "reviewed and cleared by an administrator";
+    else if (!rising) why = change.cause === "password changed" ? "you changed your password" : "earlier signs have faded or been resolved";
+    else {
+      const at = Date.parse(change.at);
+      const live = events.results.filter((e) => Date.parse(e.at) <= at && (!e.resolved_at || Date.parse(e.resolved_at) > at)).map((e) => ({ ...e, resolved_at: null }));
+      const reasons = [...new Set(assess(live, s, at, null, false).reasons.map((x) => PERSON_REASONS[x.signal as SignalKey]).filter(Boolean))].slice(0, 3);
+      why = reasons.length ? reasons.join("; ") : "signs of unusual activity";
+    }
+    notes.set(move.id, `Risk ${rising ? "rose" : "went"} from ${moved}: ${why}.`);
+  }
+  return notes;
 }
 
 export interface AtRiskRow {

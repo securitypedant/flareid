@@ -4,6 +4,34 @@ Notable changes to FlareID. This project follows [semantic
 versioning](https://semver.org/) from v1.0.0 onward; until then, minor versions
 may break things.
 
+## [Unreleased]
+
+### Added
+- **Access history explains risk changes.** When someone moves between the
+  built-in User Risk groups, their access history says why, for example a
+  change to how they sign in soon after an unusual sign-in. It never shows
+  thresholds, IP addresses or administrators' notes.
+
+### Changed
+- **My account fits phones.** Tables show each entry as a block of labelled
+  values instead of scrolling sideways, the profile photo sits above the
+  details, margins are narrower and row buttons are larger.
+- **Adding a sign-in method no longer raises risk.** Setting up a passkey, an
+  authenticator app, email codes or security questions soon after a new-device
+  sign-in counted towards the account-takeover pattern. Now only changing the
+  password, or removing or replacing a method, does. Signals already recorded
+  for additions are resolved by the upgrade, and levels follow within the hour.
+- **Calmer risk defaults.** A new device on its own no longer makes a sign-in
+  risky for the account-takeover pattern. Devices are recognised by browser
+  and system rather than exact version, so a browser update isn't a new
+  device. Repeated refusals by Cloudflare Access now add 10 points after 5
+  refusals (was 20 after 3). Saved risk settings keep their own numbers.
+
+### Fixed
+- The Security page could be much wider than a phone's screen.
+- Reporting an active session as "this wasn't me" now asks for confirmation
+  first; the prompt was missing.
+
 ## [4.28.0] - 2027-01-01
 
 ### Added

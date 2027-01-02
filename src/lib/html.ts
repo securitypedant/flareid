@@ -167,6 +167,8 @@ const STYLES = `
   .import-log { max-height: 360px; min-height: 120px; overflow: auto; background: var(--fi-surface-2); border: 1px solid var(--fi-line); border-radius: 8px; padding: 10px; font-size: 0.8125rem; white-space: pre-wrap; color: var(--fi-body); }
 
   * { box-sizing: border-box; }
+  /* iOS otherwise enlarges text in wide blocks on its own. */
+  html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
   body {
     font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
     background: var(--fi-canvas); margin: 0; color: var(--fi-body);
@@ -333,11 +335,12 @@ const STYLES = `
   .two-col > .card { margin-bottom: 0; height: 100%; }
   .two-col > div:not(.card) { display: flex; flex-direction: column; }
   .two-col > div:not(.card) > .card:last-child { margin-bottom: 0; }
-  @media (max-width: 860px) { .two-col { grid-template-columns: 1fr; } }
+  /* minmax(0, ...): a plain 1fr grows to its widest child, so one wide table would stretch the page. */
+  @media (max-width: 860px) { .two-col { grid-template-columns: minmax(0, 1fr); } }
   .three-col { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 18px; margin-bottom: 18px; }
   .three-col > .card { margin-bottom: 0; height: 100%; }
   @media (max-width: 1100px) { .three-col { grid-template-columns: 1fr 1fr; } }
-  @media (max-width: 700px) { .three-col { grid-template-columns: 1fr; } }
+  @media (max-width: 700px) { .three-col { grid-template-columns: minmax(0, 1fr); } }
 
   .breadcrumbs { font-size: 0.8125rem; color: var(--fi-muted); margin-bottom: 6px; }
   .breadcrumbs a { color: var(--fi-muted); text-decoration: none; }
@@ -788,6 +791,43 @@ const STYLES = `
     .avatar-sm.avatar-initials { font-size: 12px; }
     /* Tables scroll sideways here: keep dates and pills on one line rather than stacking a word per line. */
     .card table time.ts, .card table .badge { white-space: nowrap; }
+
+    /* Less padding around and inside cards, so the content gets the width. */
+    .topbar { padding: 0 14px; }
+    .page-wrap { padding: 20px 14px 32px; }
+    .page-wrap .card { padding: 18px 16px; }
+    .header-meta { display: block; margin: 2px 0 0; overflow-wrap: anywhere; }
+
+    /* table.stack (the self-service pages): each row becomes a block - the first
+       cell as its title, the others as label and value from data-label, the
+       actions last - so nothing needs scrolling sideways. */
+    .card table.stack, .stack tbody, .stack tr, .stack td { display: block; }
+    .card table.stack { overflow: visible; }
+    .stack thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+    .stack tr { padding: 12px 0; border-bottom: 1px solid var(--fi-line-soft); }
+    .stack tr:last-child { border-bottom: none; }
+    .stack tbody tr:hover { background: none; }
+    .stack td { border-bottom: none; padding: 3px 0; overflow-wrap: anywhere; }
+    .stack td:first-child { color: var(--fi-ink); font-weight: 600; padding-bottom: 5px; }
+    .stack td:first-child .muted { font-weight: 400; }
+    .stack td[data-label] { position: relative; padding-left: 38%; min-height: 1.9em; }
+    .stack td[data-label]::before { content: attr(data-label); position: absolute; left: 0; width: 35%; color: var(--fi-muted); font-size: 0.8125rem; }
+    .stack td:empty { display: none; }
+    .stack .row-actions, .stack .alias-actions { padding-top: 6px; }
+    /* Fingers need more than the 30px the console uses. */
+    .stack .icon-btn { width: 42px; height: 42px; }
+
+    /* My account: the photo above the details, each detail on one line. */
+    .profile { flex-direction: column-reverse; }
+    .profile > div { width: 100%; }
+    .profile .attr { display: grid; grid-template-columns: 35% minmax(0, 1fr); column-gap: 3%; align-items: baseline; padding-right: 0; }
+    .profile .attr-label { margin: 0; }
+    .head-action { flex-wrap: wrap; }
+    .request-decide { flex-wrap: wrap; }
+    .request-decide input[type=text] { flex: 1 1 100%; }
+    .request-decide button { flex: 1; }
+    .member-search { flex: 1 1 100%; min-width: 0; }
+    .member-search input[type=search] { flex: 1; min-width: 0; }
   }
 `;
 

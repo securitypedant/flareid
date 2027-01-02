@@ -214,14 +214,17 @@ describe("phase 2 signals", () => {
     const id = await seed(apiKey, "ada");
     const upn = await upnOf(id);
     await saveCfOne(env, CF);
+    let denied = 4;
     const deny = (n: number) => Array.from({ length: n }, () => ({ allowed: false, user_email: upn.toUpperCase(), ip_address: "198.51.100.4", app_domain: "wiki.example.com", created_at: new Date().toISOString() }));
-    const calls = stubCf(() => ({ success: true, errors: [], result: [...deny(3), { allowed: true, user_email: upn }] }));
+    const calls = stubCf(() => ({ success: true, errors: [], result: [...deny(denied), { allowed: true, user_email: upn }] }));
+    expect(await pollAccessDenials(env)).toBe(0);
+    denied = 1;
     expect(await pollAccessDenials(env)).toBe(1);
     expect(calls[0]).toContain("/access/logs/access_requests?since=");
     const ev = await eventsOf(id);
     expect(ev.map((e) => e.signal)).toEqual(["access_denied"]);
     expect(ev[0]!.detail).toContain("wiki.example.com");
-    expect((await riskSourceStatus(env)).access_denied).toMatchObject({ ok: true, message: "3 denied attempts read" });
+    expect((await riskSourceStatus(env)).access_denied).toMatchObject({ ok: true, message: "1 denied attempt read" });
   });
 
   it("Gateway blocks per person over the window fire at the count; redacted emails say what's missing", async () => {
@@ -257,6 +260,41 @@ describe("phase 2 signals", () => {
     const ev = await eventsOf(id);
     expect(ev.map((e) => e.signal)).toEqual(["new_country", "takeover_pattern"]);
     expect(ev[1]!.detail).toContain("Password changed within 24 hours of a risky sign-in (new country)");
+  });
+
+  it("adding a sign-in method after a risky sign-in is not held against the person; removing one is", async () => {
+    const { apiKey } = await bootstrapInstance();
+    const id = await seed(apiKey, "ada");
+    await addSignal(env, id, "new_country", {});
+    for (const action of ["user.passkey_added", "user.mfa_enrolled_passkey", "user.mfa_enabled", "user.email_otp_enabled", "user.sms_otp_enabled", "user.security_questions_enabled", "user.mfa_backup_codes_generated"]) {
+      await logAudit(env, { id, upn: "x" }, action, "ada");
+    }
+    expect((await eventsOf(id)).map((e) => e.signal)).toEqual(["new_country"]);
+    await logAudit(env, { id, upn: "x" }, "user.mfa_disabled", "ada");
+    expect((await eventsOf(id)).map((e) => e.signal)).toEqual(["new_country", "takeover_pattern"]);
+  });
+
+  it("a new device alone does not make a password change a takeover", async () => {
+    const { apiKey } = await bootstrapInstance();
+    const id = await seed(apiKey, "ada");
+    await addSignal(env, id, "new_device", {});
+    await logAudit(env, { id, upn: "x" }, "user.password_changed_self", "ada");
+    expect((await eventsOf(id)).map((e) => e.signal)).toEqual(["new_device"]);
+  });
+
+  it("a device is a browser and system: updates are not new, and older hashed rows never make one new", async () => {
+    const { apiKey } = await bootstrapInstance();
+    const id = await seed(apiKey, "ada");
+    const chrome = (v: number) => `Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${v}.0.0.0 Safari/537.36`;
+    const iphone = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_7 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/27.2 Mobile/15E148 Safari/604.1";
+    let n = 1;
+    const from = (ua: string) => assessSignIn(env, id, new Request(BASE, { headers: { "User-Agent": ua, "CF-Connecting-IP": `203.0.113.${n++}` } }));
+    await env.DB.prepare("INSERT INTO sign_in_geo (user_id, at, device) VALUES (?, ?, '678198007528f3ab')").bind(id, new Date(Date.now() - 86_400_000).toISOString()).run();
+    await from(chrome(159));
+    await from(chrome(160));
+    expect(await eventsOf(id)).toEqual([]);
+    await from(iphone);
+    expect((await eventsOf(id)).map((e) => [e.signal, e.detail])).toEqual([["new_device", "Safari on iOS: not seen in 90 days"]]);
   });
 
   it("a sign-in after a long gap is a dormant account", async () => {

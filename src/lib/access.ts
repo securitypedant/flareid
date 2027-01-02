@@ -112,12 +112,15 @@ export interface AccessHistoryEvent {
   target_logo: string | null;
   action: "added" | "removed";
   at: string;
+  /** Set when the target is one of the built-in User Risk groups: the level it stands for. */
+  risk_level: string | null;
 }
 
 export async function myAccessHistory(env: Env, userId: number, limit = 50): Promise<AccessHistoryEvent[]> {
   return (
     await env.DB.prepare(
-      `SELECT h.id, h.target_type, h.target_id, h.target_name, COALESCE(oc.logo_uri, sp.logo_uri) AS target_logo, h.action, h.at FROM access_history h
+      `SELECT h.id, h.target_type, h.target_id, h.target_name, COALESCE(oc.logo_uri, sp.logo_uri) AS target_logo, h.action, h.at, substr(g.system, 6) AS risk_level FROM access_history h
+        LEFT JOIN groups g ON h.target_type = 'group' AND g.id = h.target_id AND g.system LIKE 'risk:%'
         LEFT JOIN oauth_clients oc ON h.target_type = 'oidc_app' AND oc.id = h.target_id
         LEFT JOIN saml_service_providers sp ON h.target_type = 'saml_app' AND sp.id = h.target_id
         WHERE h.user_id = ? ORDER BY h.at DESC, h.id DESC LIMIT ?`
